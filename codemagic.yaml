@@ -22,7 +22,16 @@ workflows:
           set +e
           REPO=aircastleace00-crypto/vice-app
           TAG="build-${BUILD_NUMBER}"
+          # Microsoft's onnxruntime download host currently has a broken TLS certificate,
+          # so restore the pod from our own copy (taken from a working build) before pod install.
           {
+            DEPID=$(curl -s -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/$REPO/releases/tags/deps | python3 -c 'import sys,json;print([a["id"] for a in json.load(sys.stdin)["assets"] if a["name"]=="pods-cache-onnxruntime-c.tgz"][0])')
+            curl -sL -H "Authorization: token $GH_TOKEN" -H "Accept: application/octet-stream" https://api.github.com/repos/$REPO/releases/assets/$DEPID -o deps.tgz
+            mkdir -p "$HOME/Library/Caches/CocoaPods" && tar --exclude='._*' -xzf deps.tgz -C "$HOME/Library/Caches/CocoaPods"
+            ls "$HOME/Library/Caches/CocoaPods/Pods/Release/onnxruntime-c"
+          } > deps.log 2>&1
+          {
+            cat deps.log
             flutter --version
             flutter pub get
             flutter build ios --release --no-codesign
