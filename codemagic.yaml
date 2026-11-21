@@ -46,7 +46,7 @@ workflows:
             cat deps.log
             flutter --version
             flutter pub get
-            flutter build ios --release --no-codesign
+            flutter build ios --release --no-codesign -v
           } > build.log 2>&1
           RC=$?
           if [ $RC -eq 0 ]; then
@@ -58,5 +58,5 @@ workflows:
           ID=$(echo "$REL" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("id",""))')
           up() { curl -s -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" \
                  --data-binary @"$1" "https://uploads.github.com/repos/$REPO/releases/$ID/assets?name=$1" > /dev/null; }
-          [ -n "$ID" ] && { tail -n 400 build.log > build-tail.log; up build-tail.log; [ -f Vice-unsigned.ipa ] && up Vice-unsigned.ipa; }
+          [ -n "$ID" ] && { tail -n 300 build.log > build-tail.log; grep -n -B3 -A8 -E "error:|Error:|BUILD FAILED|Compiler message|Command PhaseScriptExecution failed" build.log | head -400 > build-errors.log; up build-tail.log; up build-errors.log; [ -f Vice-unsigned.ipa ] && up Vice-unsigned.ipa; }
           exit $RC
