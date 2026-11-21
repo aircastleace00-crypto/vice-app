@@ -62,11 +62,33 @@ const String _nativeJs = r'''
     try {
       var h = location.hostname, art, a;
       if (/(^|\.)(x|twitter)\.com$/.test(h)) {
+        var self = location.href.match(/^https?:\/\/(?:[a-z]+\.)?(?:x|twitter)\.com\/[^\/?#]+\/status\/\d+/);
         art = v.closest('article');
-        if (art) {
-          a = art.querySelector('a[href*="/status/"] time'); a = a ? a.parentElement : art.querySelector('a[href*="/status/"]');
-          if (a && a.href) pg = a.href.split('?')[0].replace(/\/(photo|video|analytics)\/.*$/, '');
+        if (!self) {   // viewer overlay: only links that are visible on top (not covered by the feed behind) belong to this video
+          var vr0 = v.getBoundingClientRect(), bd0 = 1e9, ls0 = document.querySelectorAll('a[href*="/status/"]');
+          for (var k0 = 0; k0 < ls0.length; k0++) {
+            var r0 = ls0[k0].getBoundingClientRect();
+            if (r0.width < 2 || r0.bottom < 0 || r0.top > innerHeight) continue;
+            var el0 = document.elementFromPoint(Math.min(Math.max(r0.left + r0.width / 2, 1), innerWidth - 1), Math.min(Math.max(r0.top + r0.height / 2, 1), innerHeight - 1));
+            if (!el0 || !(ls0[k0] === el0 || ls0[k0].contains(el0) || el0.contains(ls0[k0]))) continue;
+            if (!ls0[k0].querySelector('time') && !/\/status\/\d+$/.test(ls0[k0].getAttribute('href') || '')) continue;
+            var d0 = Math.abs(r0.top - vr0.bottom) + Math.abs(r0.left - vr0.left) / 4;
+            if (d0 < bd0) { bd0 = d0; a = ls0[k0]; }
+          }
         }
+        window.__viceDbg = location.href + ' | pick=' + (a && a.href);
+        if (self) { a = {href: self[0]}; }   // full-screen viewer: the address already names the exact post
+        if (!self && !a && art) {
+          a = art.querySelector('a[href*="/status/"] time'); a = a ? a.parentElement : art.querySelector('a[href*="/status/"]');
+        }
+        // full-screen viewer / Explore: no article around the video -> walk up to the nearest block holding a post link
+        if (!a) { var n = v.parentElement; for (var q = 0; n && q < 14 && !a; q++, n = n.parentElement) { a = n.querySelector('a[href*="/status/"]'); } }
+        if (!a && /\/status\/\d+/.test(location.href)) pg = location.href;
+        if (!a && !/\/status\/\d+/.test(pg)) {
+          var vr = v.getBoundingClientRect(), bd = 1e9, ls = document.querySelectorAll('a[href*="/status/"]');
+          for (var k = 0; k < ls.length; k++) { var rr = ls[k].getBoundingClientRect(); var d = Math.abs(rr.top - vr.bottom) + Math.abs(rr.left - vr.left) / 4; if (d < bd) { bd = d; a = ls[k]; } }
+        }
+        if (a && a.href) pg = a.href.split('?')[0].replace(/\/(photo|video|analytics)\/.*$/, '');
       } else if (/(^|\.)reddit\.com$/.test(h)) {
         art = v.closest('shreddit-post,article,[data-testid="post-container"]');
         var pl = art && (art.getAttribute('permalink') || (art.querySelector('a[href*="/comments/"]') || {}).href);

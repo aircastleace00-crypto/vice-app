@@ -162,5 +162,12 @@ GoogleService-Info.plist
 !**/ios/**/default.pbxuser
 !**/ios/**/default.perspectivev3
 !/packages/flutter_tools/test/data/dart_dependencies_test/**/.packages
+
+# vice-ci additions
+*.before-*
+*.bak*
 .agent-backups/
 ._*
+.github/workflows/
+ios/onnx-local/
+ios/onnx-objc-local/

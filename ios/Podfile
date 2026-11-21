@@ -37,7 +37,7 @@ target 'Runner' do
   use_modular_headers!
 
   # CI only: Microsoft's download host for onnxruntime-c has a broken TLS certificate, so the build
-  # unpacks a copy of the pod into ios/onnx-local and uses that instead of downloading it.
+  # unpacks a copy of the pods into ios/onnx-local and ios/onnx-objc-local and uses them instead of downloading.
   if File.directory?(File.join(File.dirname(File.realpath(__FILE__)), 'onnx-local'))
     pod 'onnxruntime-c', :path => 'onnx-local'
     pod 'onnxruntime-objc', :path => 'onnx-objc-local'
