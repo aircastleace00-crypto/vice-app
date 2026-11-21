@@ -37,6 +37,10 @@ workflows:
             cp -R /tmp/ortobjc/Pods/Release/onnxruntime-objc/1.22.0-83d28/. ios/onnx-objc-local/
             cp /tmp/ortobjc/Pods/Specs/Release/onnxruntime-objc/1.22.0-83d28.podspec.json ios/onnx-objc-local/onnxruntime-objc.podspec.json
             ls ios/onnx-objc-local
+            # The project file format (objectVersion 70) needs CocoaPods 1.17.0; the build machine has 1.16.2.
+            gem install cocoapods -v 1.17.0 --no-document
+            (rbenv rehash || true)
+            pod --version
           } > deps.log 2>&1
           {
             cat deps.log
