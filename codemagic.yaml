@@ -27,8 +27,10 @@ workflows:
           {
             DEPID=$(curl -s -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/$REPO/releases/tags/deps | python3 -c 'import sys,json;print([a["id"] for a in json.load(sys.stdin)["assets"] if a["name"]=="pods-cache-onnxruntime-c.tgz"][0])')
             curl -sL -H "Authorization: token $GH_TOKEN" -H "Accept: application/octet-stream" https://api.github.com/repos/$REPO/releases/assets/$DEPID -o deps.tgz
-            mkdir -p "$HOME/Library/Caches/CocoaPods" && tar --exclude='._*' -xzf deps.tgz -C "$HOME/Library/Caches/CocoaPods"
-            ls "$HOME/Library/Caches/CocoaPods/Pods/Release/onnxruntime-c"
+            mkdir -p /tmp/ortdeps ios/onnx-local && tar --exclude='._*' -xzf deps.tgz -C /tmp/ortdeps
+            cp -R /tmp/ortdeps/Pods/Release/onnxruntime-c/1.22.0-7f778/. ios/onnx-local/
+            cp /tmp/ortdeps/Pods/Specs/Release/onnxruntime-c/1.22.0-7f778.podspec.json ios/onnx-local/onnxruntime-c.podspec.json
+            ls ios/onnx-local
           } > deps.log 2>&1
           {
             cat deps.log

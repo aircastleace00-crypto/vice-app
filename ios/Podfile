@@ -36,6 +36,12 @@ target 'Runner' do
   use_frameworks! :linkage => :dynamic
   use_modular_headers!
 
+  # CI only: Microsoft's download host for onnxruntime-c has a broken TLS certificate, so the build
+  # unpacks a copy of the pod into ios/onnx-local and uses that instead of downloading it.
+  if File.directory?(File.join(File.dirname(File.realpath(__FILE__)), 'onnx-local'))
+    pod 'onnxruntime-c', :path => 'onnx-local'
+  end
+
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
 
   target 'RunnerTests' do
