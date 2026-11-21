@@ -12,7 +12,7 @@ workflows:
           source: true
     environment:
       groups:
-        - vice
+        - Vice
       flutter: stable
       xcode: latest
       cocoapods: default
