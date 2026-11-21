@@ -40,6 +40,7 @@ target 'Runner' do
   # unpacks a copy of the pod into ios/onnx-local and uses that instead of downloading it.
   if File.directory?(File.join(File.dirname(File.realpath(__FILE__)), 'onnx-local'))
     pod 'onnxruntime-c', :path => 'onnx-local'
+    pod 'onnxruntime-objc', :path => 'onnx-objc-local'
   end
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))

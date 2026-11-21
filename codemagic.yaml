@@ -31,6 +31,12 @@ workflows:
             cp -R /tmp/ortdeps/Pods/Release/onnxruntime-c/1.22.0-7f778/. ios/onnx-local/
             cp /tmp/ortdeps/Pods/Specs/Release/onnxruntime-c/1.22.0-7f778.podspec.json ios/onnx-local/onnxruntime-c.podspec.json
             ls ios/onnx-local
+            OBJID=$(curl -s -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/$REPO/releases/tags/deps | python3 -c 'import sys,json;print([a["id"] for a in json.load(sys.stdin)["assets"] if a["name"]=="pods-cache-onnxruntime-objc.tgz"][0])')
+            curl -sL -H "Authorization: token $GH_TOKEN" -H "Accept: application/octet-stream" https://api.github.com/repos/$REPO/releases/assets/$OBJID -o deps-objc.tgz
+            mkdir -p /tmp/ortobjc ios/onnx-objc-local && tar --exclude='._*' -xzf deps-objc.tgz -C /tmp/ortobjc
+            cp -R /tmp/ortobjc/Pods/Release/onnxruntime-objc/1.22.0-83d28/. ios/onnx-objc-local/
+            cp /tmp/ortobjc/Pods/Specs/Release/onnxruntime-objc/1.22.0-83d28.podspec.json ios/onnx-objc-local/onnxruntime-objc.podspec.json
+            ls ios/onnx-objc-local
           } > deps.log 2>&1
           {
             cat deps.log
