@@ -11,6 +11,8 @@ workflows:
           include: true
           source: true
     environment:
+      groups:
+        - vice
       flutter: stable
       xcode: latest
       cocoapods: default
