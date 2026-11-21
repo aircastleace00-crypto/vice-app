@@ -1,0 +1,723 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+
+const String kViceFinderBase = 'https://vice.tailc49f8c.ts.net:8449';
+const MethodChannel _av = MethodChannel('vice/av');
+
+void _log(String m) {
+  http.post(Uri.parse('$kViceFinderBase/api/clientlog'), headers: {'Content-Type': 'text/plain'}, body: jsonEncode({'m': 'NATIVE $m', 'ua': 'app', 'page': 'native'})).catchError((_) => http.Response('', 0));
+}
+
+/// Native Video finder player. The picture is an Apple AVPlayer layer drawn by our own Swift code
+/// (see ViceAVBridge in ios/Runner/AppDelegate.swift); this file is the controls on top:
+/// a timeline whose cursor stays put while the time marks slide past, speed-sensitive scrubbing,
+/// hold-to-scroll, pinch to resize the window, double / triple tap = skip 5 seconds each, category searches.
+class ViceNativePlayer extends StatefulWidget {
+  const ViceNativePlayer({super.key, required this.id, this.start = 0, required this.onClose});
+  final String id;
+  final double start;
+  final void Function(double position) onClose;
+
+  @override
+  State<ViceNativePlayer> createState() => _ViceNativePlayerState();
+}
+
+class _Hit {
+  _Hit(this.t, this.weak);
+  final double t;
+  final bool weak;
+}
+
+class _ViceNativePlayerState extends State<ViceNativePlayer> {
+  static const cats = <(String, String)>[
+    ('muscles', '💪 Muscles'),
+    ('bulge', '🍆 Bulge'),
+    ('underwear', '🩲 Underwear'),
+    ('sweaty', '💦 Sweaty'),
+    ('nude', '🔥 Nude'),
+    ('gym', '🏋️ Gym'),
+  ];
+  static const colors = <Color>[Color(0xFFE8864A), Color(0xFF6EA8FF), Color(0xFF5CD6A0), Color(0xFFE56BA8), Color(0xFFF2D04D), Color(0xFFB48CFF)];
+
+  String _title = '';
+  String _sub = '';
+  double _dur = 1;
+  String? _error;
+  bool _ready = false, _playing = false, _hasScrub = false;
+
+  // timeline
+  final ValueNotifier<double> _pos = ValueNotifier<double>(0); // real position (polled / scrubbed)
+  final ValueNotifier<double> _disp = ValueNotifier<double>(0); // smooth position shown by the cursor (60 per second)
+  final ValueNotifier<double> _a = ValueNotifier<double>(0); // start of the visible window; it only moves when the cursor nears an edge
+  double _polledPos = 0;
+  int _polledAt = 0;
+  Timer? _anim;
+  bool _ui = true;
+  double _viewLen = 600;
+  bool _scrubbing = false, _moved = false, _wasPlaying = false, _pinching = false;
+  double _x0 = 0, _lastX = 0, _v = 0, _w = 360;
+  int _lastMs = 0, _lastMoveMs = 0, _downMs = 0;
+  final Map<int, double> _ptrs = {};
+  double _pinchD0 = 1, _pinchLen0 = 600;
+  Timer? _poll, _drift, _save, _scrubProbe;
+  double? _want;
+  bool _seeking = false;
+  bool _fs = false;
+  String _flash = '';
+  Timer? _flashT;
+
+  // taps on the picture
+  int _lastTapMs = 0;
+  Timer? _singleT;
+  Offset? _tapDown;
+  int _tapDownMs = 0;
+
+  final Set<String> _on = {};
+  final Map<String, List<_Hit>> _hits = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final info = jsonDecode((await http.get(Uri.parse('$kViceFinderBase/api/video/${widget.id}')).timeout(const Duration(seconds: 15))).body) as Map<String, dynamic>;
+      _title = (info['title'] ?? '') as String;
+      _dur = ((info['duration'] ?? 1) as num).toDouble();
+      _sub = [info['creator'], info['site']].where((e) => e != null && e != 'Unknown' && e != 'Other').join(' · ');
+      _viewLen = math.min(600, _dur);
+    } catch (_) {}
+    String scrubUrl = '';
+    try {
+      final r = await http.get(Uri.parse('$kViceFinderBase/api/video/${widget.id}/scrub'), headers: {'Range': 'bytes=0-0'}).timeout(const Duration(seconds: 10));
+      if (r.statusCode == 200 || r.statusCode == 206) scrubUrl = '$kViceFinderBase/api/video/${widget.id}/scrub';
+    } catch (_) {}
+    try {
+      await _av.invokeMethod('open', {'url': '$kViceFinderBase/api/video/${widget.id}/file', 'scrub': scrubUrl});
+      _hasScrub = scrubUrl.isNotEmpty;
+      if (widget.start > 1) await _av.invokeMethod('seek', {'t': widget.start, 'fast': false});
+      await _av.invokeMethod('play');
+    } catch (e) {
+      _error = 'Could not open this video: $e';
+    }
+    _anim = Timer.periodic(const Duration(milliseconds: 16), (_) => _frame());
+    _poll = Timer.periodic(const Duration(milliseconds: 80), (_) => _tick());
+    _save = Timer.periodic(const Duration(seconds: 5), (_) => _saveRes());
+    if (!_hasScrub) _probeScrub(0);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _probeScrub(int n) async {
+    if (!mounted || _hasScrub || n > 60) return;
+    try {
+      final u = '$kViceFinderBase/api/video/${widget.id}/scrub';
+      final r = await http.get(Uri.parse(u), headers: {'Range': 'bytes=0-0'}).timeout(const Duration(seconds: 10));
+      if (r.statusCode == 200 || r.statusCode == 206) {
+        _hasScrub = (await _av.invokeMethod<bool>('setScrub', {'url': u})) ?? false;
+        if (mounted) setState(() {});
+        return;
+      }
+    } catch (_) {}
+    _scrubProbe = Timer(const Duration(seconds: 20), () => _probeScrub(n + 1));
+  }
+
+  Future<void> _tick() async {
+    if (_scrubbing) return;
+    try {
+      final m = await _av.invokeMethod<Map<Object?, Object?>>('state');
+      if (m == null || !mounted || _scrubbing) return;
+      final dur = (m['dur'] as num).toDouble();
+      var changed = false;
+      if (dur > 1 && (dur - _dur).abs() > 0.5) {
+        _dur = dur;
+        changed = true;
+      }
+      final playing = m['playing'] == true, ready = m['ready'] == true;
+      if (playing != _playing || ready != _ready) {
+        _playing = playing;
+        _ready = ready;
+        changed = true;
+      }
+      final diag = 'main=${m['mst']} ${m['merr']} scrub=${m['sst']} ${m['serr']}';
+      if (diag != _lastDiag) {
+        _lastDiag = diag;
+        _log(diag);
+      }
+      if (m['failed'] == true && _error == null) {
+        _error = 'This video could not be played.';
+        changed = true;
+      }
+      _pos.value = (m['pos'] as num).toDouble();
+      _polledPos = _pos.value;
+      _polledAt = DateTime.now().millisecondsSinceEpoch;
+      if (changed) setState(() {});
+    } catch (_) {}
+  }
+
+  Future<void> _saveRes() async {
+    if (_scrubbing || !_ready) return;
+    try {
+      await http.post(Uri.parse('$kViceFinderBase/api/video/${widget.id}/pos'), headers: {'Content-Type': 'application/json'}, body: jsonEncode({'pos': _pos.value}));
+    } catch (_) {}
+  }
+
+  // 60 times a second: the cursor glides (between the 80 ms position reports), and the window glides
+  // along only when the cursor gets near the left or right edge
+  void _frame() {
+    double d;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_scrubbing || !_playing) {
+      d = _pos.value;
+    } else {
+      d = (_polledPos + (now - _polledAt) / 1000.0).clamp(0, _dur).toDouble();
+    }
+    final L = math.min(_viewLen, _dur);
+    var a = _a.value;
+    // the pointer sits about a fifth in from the left, so there is room ahead of it
+    var target = d - L * 0.22;
+    target = target.clamp(0, math.max(0, _dur - L)).toDouble();
+    if ((target - a).abs() > 0.002) a += (target - a) * (_scrubbing ? 0.4 : 0.2);
+    a = a.clamp(0, math.max(0, _dur - L)).toDouble();
+    if (_disp.value != d) _disp.value = d;
+    if (_a.value != a) _a.value = a;
+  }
+
+  @override
+  void dispose() {
+    _anim?.cancel();
+    _poll?.cancel();
+    _drift?.cancel();
+    _save?.cancel();
+    _scrubProbe?.cancel();
+    _singleT?.cancel();
+    _flashT?.cancel();
+    _saveRes();
+    _av.invokeMethod('close');
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+    super.dispose();
+  }
+
+  // ---- seeking while scrubbing: one at a time, always toward the newest wanted spot
+  void _scrubSeek(double t) {
+    _want = t.clamp(0, _dur).toDouble();
+    if (_seeking) return;
+    _runSeek();
+  }
+
+  Future<void> _runSeek() async {
+    _seeking = true;
+    while (_want != null) {
+      final w = _want!;
+      _want = null;
+      try {
+        await _av.invokeMethod('scrubSeek', {'t': w});
+      } catch (_) {}
+    }
+    _seeking = false;
+  }
+
+  Future<void> _exactSeek(double t) async {
+    _pos.value = t.clamp(0, _dur).toDouble();
+    try {
+      await _av.invokeMethod('seek', {'t': _pos.value, 'fast': false});
+    } catch (_) {}
+  }
+
+  // ---- timeline scrubbing: slow = fine, fast = coarse; dragging right goes backward (you grab the timeline)
+  static double _gain(double v) => math.min(1.8, 0.22 + 1.5 * math.pow(v / 1.2, 1.5).toDouble());
+
+  Future<void> _beginMove() async {
+    if (_moved) return;
+    _moved = true;
+    try {
+      final ok = await _av.invokeMethod<bool>('scrubBegin');
+      if (!_loggedBegin) {
+        _loggedBegin = true;
+        _log('scrubBegin ok=$ok hasScrub=$_hasScrub');
+      }
+    } catch (e) {
+      _log('scrubBegin error $e');
+    }
+  }
+  bool _loggedBegin = false;
+  int _dbgMv = 0;
+  final Map<int, Offset> _pp = {};
+  bool _picPinch = false, _hold2 = false;
+  Timer? _holdT;
+  double _picD0 = 1, _picLen0 = 300;
+  String _lastDiag = '';
+
+  void _down(PointerDownEvent e) {
+    _log('touch timeline down x=${e.localPosition.dx.round()}');
+    _ptrs[e.pointer] = e.localPosition.dx;
+    if (_ptrs.length >= 2) {
+      _pinching = true;
+      _drift?.cancel();
+      final xs = _ptrs.values.toList();
+      _pinchD0 = (xs[0] - xs[1]).abs().clamp(30, 2000).toDouble();
+      _pinchLen0 = _viewLen;
+      return;
+    }
+    _x0 = _lastX = e.localPosition.dx;
+    _v = 0;
+    _lastMs = _lastMoveMs = _downMs = DateTime.now().millisecondsSinceEpoch;
+    _moved = false;
+    _scrubbing = true;
+    _wasPlaying = _playing;
+    _drift?.cancel();
+    var last = DateTime.now().millisecondsSinceEpoch;
+    _drift = Timer.periodic(const Duration(milliseconds: 33), (_) {
+      if (!_scrubbing || _pinching) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final dt = math.min(0.1, (now - last) / 1000.0);
+      last = now;
+      // finger resting (held, or paused after a drag) off the middle: keeps scrolling, faster the further out
+      if (now - _lastMoveMs < 150 || (!_moved && now - _downMs < 280)) return;
+      final off = _lastX - _w * 0.22;
+      final mag = off.abs() - 36;
+      if (mag <= 0) return;
+      _beginMove();
+      final sp = math.min(_viewLen * 0.3, mag / (_w / 2) * _viewLen * 0.25);
+      _pos.value = (_pos.value + off.sign * sp * dt).clamp(0, _dur).toDouble();
+      _scrubSeek(_pos.value);
+    });
+  }
+
+  void _move(PointerMoveEvent e, double w) {
+    _ptrs[e.pointer] = e.localPosition.dx;
+    if (_pinching) {
+      if (_ptrs.length >= 2) {
+        final xs = _ptrs.values.toList();
+        final d = (xs[0] - xs[1]).abs().clamp(30, 2000).toDouble();
+        if (_dbgMv++ % 10 == 0) _log('pinch d=${d.round()} len=${_viewLen.round()}');
+        setState(() => _viewLen = (_pinchLen0 * _pinchD0 / d).clamp(math.min(15, _dur), _dur).toDouble());
+      }
+      return;
+    }
+    final x = e.localPosition.dx;
+    if (!_moved && (x - _x0).abs() < 6) return;
+    _beginMove();
+    if (_dbgMv++ % 15 == 0) _log('drag move x=${x.round()} pos=${_pos.value.round()} moved=$_moved scrubbing=$_scrubbing');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final dtm = math.max(8, now - _lastMs);
+    final sp = (x - _lastX).abs() / dtm;
+    _v = _v == 0 ? sp : _v * 0.55 + sp * 0.45;
+    final dt = -(x - _lastX) / w * _viewLen * _gain(_v);
+    _lastX = x;
+    _lastMs = _lastMoveMs = now;
+    _pos.value = (_pos.value + dt).clamp(0, _dur).toDouble();
+    _scrubSeek(_pos.value);
+  }
+
+  Future<void> _up(PointerUpEvent e, double w) async {
+    _ptrs.remove(e.pointer);
+    if (_pinching) {
+      if (_ptrs.isEmpty) _pinching = false;
+      _scrubbing = false;
+      _drift?.cancel();
+      return;
+    }
+    _drift?.cancel();
+    if (!_moved) {
+      // tap on the timeline: go straight there
+      final t = (_a.value + e.localPosition.dx / w * math.min(_viewLen, _dur)).clamp(0, _dur).toDouble();
+      _pos.value = t;
+      await _exactSeek(t);
+      _scrubbing = false;
+      return;
+    }
+    while (_seeking) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    try {
+      await _av.invokeMethod('scrubEnd', {'t': _pos.value, 'resume': _wasPlaying});
+    } catch (_) {}
+    _scrubbing = false;
+  }
+
+  // ---- the picture: one tap = show / hide the controls; double tap in the middle = play / pause;
+  // double tap on the left / right third = back / forward 5 s (every extra tap adds 5 s more)
+  int _zone = 0;
+  void _videoUp(PointerUpEvent e, double w) {
+    final d = _tapDown;
+    _tapDown = null;
+    if (d == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final mv = e.localPosition - d;
+    _log('touch picture dx=${mv.dx.round()} dy=${mv.dy.round()} ms=${now - _tapDownMs}');
+    if (mv.dy.abs() > 80 && mv.dy.abs() > mv.dx.abs() * 1.2 && now - _tapDownMs < 900) {
+      // swipe up = fullscreen on, swipe down = fullscreen off
+      if ((mv.dy < 0) != _fs) {
+        HapticFeedback.selectionClick();
+        _toggleFs();
+      }
+      return;
+    }
+    if (mv.distance > 14 || now - _tapDownMs > 350) return;
+    final x = e.localPosition.dx;
+    final zone = x < w / 3 ? -1 : (x > w * 2 / 3 ? 1 : 0);
+    if (now - _lastTapMs < 450) {
+      _lastTapMs = now;
+      _singleT?.cancel();
+      if (zone == 0) {
+        if (_zone == 0 && _skipAcc == 0) {
+          _log('double tap middle -> ${_playing ? 'pause' : 'play'}');
+          _av.invokeMethod(_playing ? 'pause' : 'play');
+          _lastTapMs = 0; // done; the next tap starts fresh
+        }
+      } else {
+        _zone = zone;
+        _skip(zone * 5.0);
+      }
+      return;
+    }
+    _lastTapMs = now;
+    _zone = 0;
+    _singleT?.cancel();
+    _singleT = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) setState(() => _ui = !_ui);
+    });
+  }
+
+  double _skipAcc = 0;
+  void _skip(double s) {
+    _skipAcc += s;
+    final t = (_pos.value + s).clamp(0, _dur).toDouble();
+    _pos.value = t;
+    final sw = Stopwatch()..start();
+    _av.invokeMethod('seek', {'t': t, 'fast': false}).then((r) => _log('skip ${s > 0 ? '+' : '-'}5 -> t=${t.round()} result=$r in ${sw.elapsedMilliseconds}ms')).catchError((e) {
+      _log('skip error $e');
+    });
+    setState(() => _flash = '${_skipAcc > 0 ? '+' : '−'}${_skipAcc.abs().round()} s');
+    _flashT?.cancel();
+    _flashT = Timer(const Duration(milliseconds: 900), () {
+      _skipAcc = 0;
+      _zone = 0;
+      if (mounted) setState(() => _flash = '');
+    });
+  }
+
+  // ---- category searches
+  Future<void> _toggle(String k) async {
+    if (_on.contains(k)) {
+      setState(() {
+        _on.remove(k);
+        _hits.remove(k);
+      });
+      return;
+    }
+    setState(() => _on.add(k));
+    try {
+      final r = jsonDecode((await http.get(Uri.parse('$kViceFinderBase/api/video/${widget.id}/search?q=$k&smart=0')).timeout(const Duration(seconds: 60))).body) as Map<String, dynamic>;
+      final res = (r['results'] as List).cast<Map<String, dynamic>>();
+      final segs = res.isEmpty ? <dynamic>[] : (res.first['segments'] as List);
+      _hits[k] = segs.map((s) => _Hit(((s['s'] ?? 0) as num).toDouble(), s['weak'] == true)).toList();
+    } catch (_) {
+      _on.remove(k);
+    }
+    if (mounted) setState(() {});
+  }
+
+  List<double> get _allHits => ([for (final l in _hits.values) ...l.map((h) => h.t)]..sort());
+
+  void _jump(int dir) {
+    final t = _pos.value;
+    double? target;
+    for (final x in _allHits) {
+      if (dir > 0 && x > t + 2.5) {
+        target = x;
+        break;
+      }
+      if (dir < 0 && x < t - 2.5) target = x;
+    }
+    if (target != null) _exactSeek(target);
+  }
+
+  void _toggleFs() {
+    _log('fullscreen toggle -> ${!_fs}');
+    setState(() => _fs = !_fs);
+    SystemChrome.setEnabledSystemUIMode(_fs ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations(_fs ? DeviceOrientation.values : const [DeviceOrientation.portraitUp]);
+  }
+
+  static String fmt(double s) {
+    final t = s.isNaN ? 0 : s.floor();
+    final h = t ~/ 3600, m = (t % 3600) ~/ 60, x = t % 60;
+    final mm = h > 0 ? m.toString().padLeft(2, '0') : '$m';
+    return '${h > 0 ? '$h:' : ''}$mm:${x.toString().padLeft(2, '0')}';
+  }
+
+  Widget _cat(String k, String l) {
+    final on = _on.contains(k);
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _toggle(k);
+      },
+      child: Container(
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: on ? const Color(0xFFE8864A) : const Color(0x55FFFFFF)),
+          color: on ? const Color(0xFFE8864A) : const Color(0x66000000),
+        ),
+        child: Text(l, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: on ? const Color(0xFF16110D) : Colors.white)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final overlay = Column(
+      children: [
+        // top bar
+        Container(
+          padding: EdgeInsets.fromLTRB(4, MediaQuery.of(context).padding.top + 2, 12, 14),
+          decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xCC000000), Color(0x00000000)])),
+          child: Row(children: [
+            IconButton(color: Colors.white, icon: const Icon(Icons.arrow_back_ios_new, size: 20), onPressed: () => widget.onClose(_pos.value)),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+                if (_sub.isNotEmpty) Text(_sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFFE8864A), fontSize: 12.5, fontWeight: FontWeight.w600)),
+              ]),
+            ),
+            Text(_hasScrub ? 'native beta · smooth' : 'native beta', style: const TextStyle(color: Color(0xAAFFFFFF), fontSize: 11)),
+          ]),
+        ),
+        const Spacer(),
+        // bottom panel: searches, buttons, timeline
+        Container(
+          padding: EdgeInsets.fromLTRB(12, 18, 12, MediaQuery.of(context).padding.bottom + 10),
+          decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0xCC000000)])),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox(
+              height: 40,
+              child: ListView(scrollDirection: Axis.horizontal, children: [
+                for (final (k, l) in cats) Padding(padding: const EdgeInsets.only(right: 8), child: SizedBox(width: 112, child: _cat(k, l))),
+              ]),
+            ),
+            Row(children: [
+              IconButton(color: Colors.white, icon: Icon(_playing ? Icons.pause : Icons.play_arrow), onPressed: () => _av.invokeMethod(_playing ? 'pause' : 'play')),
+              IconButton(color: Colors.white, icon: const Icon(Icons.skip_previous_rounded), onPressed: () => _jump(-1)),
+              Expanded(
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _pos,
+                  builder: (_, p, __) => Text(
+                    _flash.isNotEmpty ? _flash : '${fmt(p)} / ${fmt(_dur)}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: _flash.isNotEmpty ? const Color(0xFFE8864A) : Colors.white70, fontSize: 14, fontWeight: _flash.isNotEmpty ? FontWeight.w700 : FontWeight.w400, fontFeatures: const [FontFeature.tabularFigures()]),
+                  ),
+                ),
+              ),
+              IconButton(color: Colors.white, icon: const Icon(Icons.skip_next_rounded), onPressed: () => _jump(1)),
+              IconButton(color: Colors.white, icon: const Icon(Icons.remove_circle_outline, size: 20), onPressed: () => setState(() => _viewLen = math.min(_dur, _viewLen * 2))),
+              IconButton(color: Colors.white, icon: const Icon(Icons.add_circle_outline, size: 20), onPressed: () => setState(() => _viewLen = math.max(math.min(15, _dur), _viewLen / 2))),
+              IconButton(color: Colors.white, icon: Icon(_fs ? Icons.fullscreen_exit : Icons.fullscreen), onPressed: _toggleFs),
+            ]),
+            LayoutBuilder(builder: (ctx, box) {
+              final w = box.maxWidth;
+              _w = w;
+              return Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: _down,
+                onPointerMove: (e) => _move(e, w),
+                onPointerUp: (e) => _up(e, w),
+                onPointerCancel: (e) {
+                  _ptrs.remove(e.pointer);
+                  _scrubbing = false;
+                  _pinching = false;
+                  _drift?.cancel();
+                  _av.invokeMethod('scrubEnd', {'t': _pos.value, 'resume': _wasPlaying});
+                },
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox(
+                    height: 78,
+                    width: w,
+                    child: AnimatedBuilder(
+                      animation: Listenable.merge([_disp, _a]),
+                      builder: (_, __) => CustomPaint(
+                        painter: _TimelinePainter(
+                          pos: _disp.value,
+                          start: _a.value,
+                          dur: _dur,
+                          len: _viewLen,
+                          hits: {for (final e in _hits.entries) e.key: e.value},
+                          order: [for (final (k, _) in cats) k],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ]),
+        ),
+      ],
+    );
+
+    return Material(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // the picture: Apple's player layer inside a real platform view, so our controls can sit on top of it
+          const Positioned.fill(child: IgnorePointer(child: UiKitView(viewType: 'vice/avview'))),
+          // taps on the picture: one = show / hide the controls, double = play / pause or skip 5 s (by third of the screen)
+          Positioned.fill(
+            child: LayoutBuilder(builder: (ctx, box) {
+              final w = box.maxWidth;
+              return Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (e) {
+                  _pp[e.pointer] = e.localPosition;
+                  if (_pp.length >= 2) {
+                    _picPinch = true;
+                    _tapDown = null;
+                    _singleT?.cancel();
+                    _picD0 = ((_pp.values.first - _pp.values.last).distance).clamp(30, 3000).toDouble();
+                    _picLen0 = _viewLen;
+                    return;
+                  }
+                  _tapDown = e.localPosition;
+                  _tapDownMs = DateTime.now().millisecondsSinceEpoch;
+                  _holdT?.cancel();
+                  _holdT = Timer(const Duration(milliseconds: 250), () {
+                    if (_tapDown != null && !_picPinch && _playing && mounted) {
+                      _hold2 = true;
+                      _av.invokeMethod('rate', {'r': 2.0});
+                      _log('hold -> 2x');
+                      HapticFeedback.selectionClick();
+                      setState(() => _flash = '2× speed');
+                    }
+                  });
+                },
+                onPointerMove: (e) {
+                  _pp[e.pointer] = e.localPosition;
+                  if (_tapDown != null && (e.localPosition - _tapDown!).distance > 24 && !_hold2) _holdT?.cancel();
+                  if (_picPinch && _pp.length >= 2) {
+                    final d = ((_pp.values.first - _pp.values.last).distance).clamp(30, 3000).toDouble();
+                    setState(() => _viewLen = (_picLen0 * _picD0 / d).clamp(math.min(15, _dur), _dur).toDouble());
+                    if (_dbgMv++ % 10 == 0) _log('picture pinch len=${_viewLen.round()}');
+                  }
+                },
+                onPointerCancel: (e) {
+                  _pp.remove(e.pointer);
+                  _holdT?.cancel();
+                  if (_hold2) {
+                    _hold2 = false;
+                    _av.invokeMethod('rate', {'r': 1.0});
+                    setState(() => _flash = '');
+                  }
+                  if (_pp.isEmpty) _picPinch = false;
+                },
+                onPointerUp: (e) {
+                  _pp.remove(e.pointer);
+                  _holdT?.cancel();
+                  if (_hold2) {
+                    _hold2 = false;
+                    _tapDown = null;
+                    _av.invokeMethod('rate', {'r': 1.0});
+                    _log('hold released -> 1x');
+                    setState(() => _flash = '');
+                    return;
+                  }
+                  if (_picPinch) {
+                    if (_pp.isEmpty) _picPinch = false;
+                    return;
+                  }
+                  _videoUp(e, w);
+                },
+                child: Container(
+                  color: Colors.transparent,
+                  alignment: Alignment.center,
+                  child: _error != null ? Padding(padding: const EdgeInsets.all(20), child: Text(_error!, style: const TextStyle(color: Colors.white70))) : null,
+                ),
+              );
+            }),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: !_ui,
+              child: AnimatedOpacity(opacity: _ui ? 1 : 0, duration: const Duration(milliseconds: 180), child: overlay),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TimelinePainter extends CustomPainter {
+  _TimelinePainter({required this.pos, required this.start, required this.dur, required this.len, required this.hits, required this.order});
+  final double pos, start, dur, len;
+  final Map<String, List<_Hit>> hits;
+  final List<String> order;
+
+  static double _step(double len, double w) {
+    final target = len / (w / 90);
+    for (final s in const [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200]) {
+      if (s >= target) return s.toDouble();
+    }
+    return 14400;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    canvas.drawRect(Rect.fromLTWH(0, 0, w, h), Paint()..color = const Color(0xFF141417));
+    final L = math.min(len, dur);
+    final a = start;
+    double x(double t) => (t - a) / L * w;
+    final st = _step(L, w);
+    final tp = TextPainter(textDirection: TextDirection.ltr);
+    final tick = Paint()..color = const Color(0x1FFFFFFF);
+    for (double t = (a / st).ceil() * st; t <= a + L; t += st) {
+      final px = x(t);
+      canvas.drawRect(Rect.fromLTWH(px, 16, 1, h - 16), tick);
+      tp.text = TextSpan(text: _ViceNativePlayerState.fmt(t), style: const TextStyle(color: Color(0xFF8A8A96), fontSize: 11));
+      tp.layout();
+      tp.paint(canvas, Offset(math.min(px + 3, w - tp.width - 2), 2));
+    }
+    final minor = Paint()..color = const Color(0x14FFFFFF);
+    final ms = st / 5;
+    for (double t = (a / ms).ceil() * ms; t <= a + L; t += ms) {
+      canvas.drawRect(Rect.fromLTWH(x(t), 16, 1, 6), minor);
+    }
+    var ci = 0;
+    for (final k in order) {
+      final l = hits[k];
+      if (l == null) continue;
+      final col = _ViceNativePlayerState.colors[ci++ % _ViceNativePlayerState.colors.length];
+      for (final hit in l) {
+        if (hit.t < a || hit.t > a + L) continue;
+        final px = x(hit.t);
+        final p = Paint()..color = col.withValues(alpha: hit.weak ? 0.45 : 1);
+        canvas.drawRect(Rect.fromLTWH(px - 1, 24, 2, h - 30), p);
+        canvas.drawCircle(Offset(px, 26), 4, p);
+      }
+    }
+    final cx = x(pos);
+    canvas.drawRect(Rect.fromLTWH(cx - 1.5, 10, 3, h - 10), Paint()..color = Colors.white);
+    final tri = Path()
+      ..moveTo(cx - 8, 6)
+      ..lineTo(cx + 8, 6)
+      ..lineTo(cx, 16)
+      ..close();
+    canvas.drawPath(tri, Paint()..color = Colors.white);
+    canvas.drawCircle(Offset(cx, h - 14), 9, Paint()..color = const Color(0xFFE8864A));
+    canvas.drawCircle(Offset(cx, h - 14), 9, Paint()..style = PaintingStyle.stroke..strokeWidth = 2.2..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TimelinePainter o) => true;
+}

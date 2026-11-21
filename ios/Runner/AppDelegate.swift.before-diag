@@ -1,0 +1,248 @@
+import Flutter
+import UIKit
+import UserNotifications
+
+// FLUTTER HOST ONLY. The Flutter app's composition root: it owns the Flutter
+// engines and attaches the native feature bridges to them through
+// `FlutterConduitBridgeHost`. The bridges themselves live in their own files
+// and depend only on `ConduitBridgeHost`.
+
+@main
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate,
+  ConduitBridgeHostProvider {
+  private var sharedFlutterEngine: FlutterEngine?
+  private weak var sharedFlutterWindowScene: UIWindowScene?
+  private var didConfigureSharedFlutterEngine = false
+  private var bridgeHost: FlutterConduitBridgeHost?
+
+  override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+  ) -> Bool {
+    ConduitBridgeRegistry.applicationDidFinishLaunching()
+    // FlutterAppDelegate forwards notification callbacks to plugins only while
+    // it is the notification center's delegate. Without this, a tap on a
+    // Conduit notification never reached flutter_local_notifications. Set it
+    // before launch finishes so a tap that cold-starts the app is delivered.
+    UNUserNotificationCenter.current().delegate = self
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  func didInitializeImplicitFlutterEngine(
+    _ engineBridge: FlutterImplicitEngineBridge
+  ) {
+    guard sharedFlutterEngine == nil else { return }
+
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    attachBridges(messenger: engineBridge.applicationRegistrar.messenger())
+  }
+
+  func ensureBridgeHost() -> ConduitBridgeHost? {
+    guard ensureSharedFlutterEngine() != nil else { return nil }
+    return bridgeHost
+  }
+
+  @discardableResult
+  func ensureSharedFlutterEngine() -> FlutterEngine? {
+    if let engine = sharedFlutterEngine {
+      configureSharedFlutterEngineIfNeeded(engine)
+      return engine
+    }
+
+    let engine = FlutterEngine(
+      name: "conduit.shared",
+      project: nil,
+      allowHeadlessExecution: true
+    )
+    guard engine.run() else {
+      print("AppDelegate: failed to start shared Flutter engine")
+      return nil
+    }
+
+    sharedFlutterEngine = engine
+    configureSharedFlutterEngineIfNeeded(engine)
+    return engine
+  }
+
+  func claimSharedFlutterWindowScene(_ windowScene: UIWindowScene) -> Bool {
+    if let currentScene = sharedFlutterWindowScene, currentScene !== windowScene {
+      return false
+    }
+
+    sharedFlutterWindowScene = windowScene
+    return true
+  }
+
+  func releaseSharedFlutterWindowScene(_ windowScene: UIWindowScene) {
+    if sharedFlutterWindowScene === windowScene {
+      sharedFlutterWindowScene = nil
+    }
+  }
+
+  private func configureSharedFlutterEngineIfNeeded(_ engine: FlutterEngine) {
+    guard !didConfigureSharedFlutterEngine else { return }
+
+    GeneratedPluginRegistrant.register(with: engine)
+    attachBridges(messenger: engine.binaryMessenger)
+    didConfigureSharedFlutterEngine = true
+  }
+
+  private func attachBridges(messenger: FlutterBinaryMessenger) {
+    let host = FlutterConduitBridgeHost(messenger: messenger)
+    bridgeHost = host
+    ConduitBridgeRegistry.attachAll(to: host)
+
+    // Flutter-only bridges: two swizzle Flutter's text input view and one
+    // compensates for the Flutter engine's frame pacing, so none of them is
+    // part of the host-agnostic registry.
+    NativePasteBridge.shared.configure(messenger: messenger)
+    NativeKeyboardAttachmentBridge.shared.configure(messenger: messenger)
+    DisplayBoostBridge.shared.configure(messenger: messenger)
+    ViceAVBridge.shared.configure(messenger: messenger)
+  }
+}
+
+extension AppDelegate: NativeSttCallKitAppDelegate {}
+
+// MARK: - Vice native video (AVPlayer layer under Flutter's controls)
+// Used by the Video finder's native player. Two players: the real video, and a small "scrub copy" where every
+// frame is a full picture; while scrubbing the copy is shown (instant frames), then the real video lands exactly.
+import AVFoundation
+
+final class ViceAVBridge {
+  static let shared = ViceAVBridge()
+  private var channel: FlutterMethodChannel?
+  private var box: UIView?
+  private var main: AVPlayer?
+  private var scrub: AVPlayer?
+  private var mainLayer: AVPlayerLayer?
+  private var scrubLayer: AVPlayerLayer?
+
+  func configure(messenger: FlutterBinaryMessenger) {
+    let ch = FlutterMethodChannel(name: "vice/av", binaryMessenger: messenger)
+    ch.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
+    channel = ch
+  }
+
+  private func keyWindow() -> UIWindow? {
+    UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }
+      .first { $0.isKeyWindow }
+  }
+
+  private func cm(_ t: Double) -> CMTime { CMTime(seconds: max(0, t), preferredTimescale: 600) }
+
+  private func closeAll() {
+    main?.pause()
+    scrub?.pause()
+    mainLayer?.removeFromSuperlayer()
+    scrubLayer?.removeFromSuperlayer()
+    box?.removeFromSuperview()
+    main = nil; scrub = nil; mainLayer = nil; scrubLayer = nil; box = nil
+  }
+
+  private func makeScrub(_ u: String) {
+    guard let url = URL(string: u), let box = box else { return }
+    let p = AVPlayer(url: url)
+    p.isMuted = true
+    p.automaticallyWaitsToMinimizeStalling = false
+    let l = AVPlayerLayer(player: p)
+    l.videoGravity = .resizeAspect
+    l.frame = box.bounds
+    l.isHidden = true
+    box.layer.addSublayer(l)
+    scrub = p
+    scrubLayer = l
+  }
+
+  private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    let a = call.arguments as? [String: Any] ?? [:]
+    switch call.method {
+    case "open":
+      closeAll()
+      guard let u = a["url"] as? String, let url = URL(string: u), let win = keyWindow() else { result(false); return }
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+      try? AVAudioSession.sharedInstance().setActive(true)
+      let v = UIView(frame: .zero)
+      v.backgroundColor = .black
+      v.isUserInteractionEnabled = false
+      v.clipsToBounds = true
+      let p = AVPlayer(url: url)
+      p.automaticallyWaitsToMinimizeStalling = true
+      let l = AVPlayerLayer(player: p)
+      l.videoGravity = .resizeAspect
+      v.layer.addSublayer(l)
+      win.addSubview(v)
+      box = v; main = p; mainLayer = l
+      if let s = a["scrub"] as? String, !s.isEmpty { makeScrub(s) }
+      result(true)
+    case "setScrub":
+      if scrub == nil, let s = a["url"] as? String { makeScrub(s) }
+      result(scrub != nil)
+    case "frame":
+      guard let v = box else { result(false); return }
+      let x = (a["x"] as? Double) ?? 0, y = (a["y"] as? Double) ?? 0
+      let w = (a["w"] as? Double) ?? 0, h = (a["h"] as? Double) ?? 0
+      CATransaction.begin(); CATransaction.setDisableActions(true)
+      v.frame = CGRect(x: x, y: y, width: w, height: h)
+      mainLayer?.frame = v.bounds
+      scrubLayer?.frame = v.bounds
+      CATransaction.commit()
+      result(true)
+    case "play": main?.play(); result(true)
+    case "pause": main?.pause(); result(true)
+    case "seek":
+      guard let p = main else { result(false); return }
+      let t = (a["t"] as? Double) ?? 0
+      let fast = (a["fast"] as? Bool) ?? false
+      let tol: CMTime = fast ? .positiveInfinity : .zero
+      p.seek(to: cm(t), toleranceBefore: tol, toleranceAfter: tol) { _ in result(true) }
+    case "scrubBegin":
+      guard let p = main else { result(false); return }
+      p.pause()
+      if let s = scrub, let l = scrubLayer {
+        s.seek(to: p.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+          l.isHidden = false
+          result(true)
+        }
+      } else { result(false) }
+    case "scrubSeek":
+      let t = (a["t"] as? Double) ?? 0
+      if let s = scrub {
+        s.seek(to: cm(t), toleranceBefore: .zero, toleranceAfter: .zero) { _ in result(true) }
+      } else if let p = main {
+        p.seek(to: cm(t), toleranceBefore: .positiveInfinity, toleranceAfter: .positiveInfinity) { _ in result(true) }
+      } else { result(false) }
+    case "scrubEnd":
+      guard let p = main else { result(false); return }
+      let t = (a["t"] as? Double) ?? 0
+      let resume = (a["resume"] as? Bool) ?? false
+      p.seek(to: cm(t), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        self?.scrubLayer?.isHidden = true
+        if resume { p.play() }
+        result(true)
+      }
+    case "state":
+      guard let p = main, let item = p.currentItem else { result(nil); return }
+      let pos = CMTimeGetSeconds(p.currentTime())
+      let dur = CMTimeGetSeconds(item.duration)
+      let size = item.presentationSize
+      result([
+        "pos": pos.isFinite ? pos : 0,
+        "dur": dur.isFinite ? dur : 0,
+        "playing": p.rate > 0,
+        "ready": item.status == .readyToPlay,
+        "failed": item.status == .failed,
+        "w": Double(size.width),
+        "h": Double(size.height),
+        "scrub": scrub != nil,
+      ])
+    case "close":
+      closeAll()
+      result(true)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+}

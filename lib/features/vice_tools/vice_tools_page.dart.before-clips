@@ -1,0 +1,163 @@
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'saved_search_page.dart';
+import 'vice_menus.dart';
+import 'video/vice_video_player.dart';
+
+/// Home for Vice's own tools, so nothing needs a separate app or bookmark.
+class ViceToolsPage extends StatelessWidget {
+  const ViceToolsPage({super.key});
+
+  static const String _voiceUrl = 'https://vice.tailc49f8c.ts.net:8444/';
+  static const String _browserUrl = 'https://vice.tailc49f8c.ts.net:8445/';
+
+  Future<void> _external(String url) => launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+
+  /// Pick a video from Photos, copy it to a plain file, and open the iOS share
+  /// sheet (VLC is listed there for files). Each step shows a message.
+  Future<void> _photoToVlc(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final size = MediaQuery.of(context).size;
+    void say(String m, [int secs = 3]) {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(content: Text(m), duration: Duration(seconds: secs)));
+    }
+
+    try {
+      say('Opening Photos...');
+      final v = await ImagePicker().pickVideo(source: ImageSource.gallery);
+      if (v == null) {
+        say('No video chosen');
+        return;
+      }
+      final src = File(v.path);
+      final name = v.name.isEmpty ? 'video.mov' : v.name;
+      final dst = File('${Directory.systemTemp.path}/$name');
+      if (dst.path != src.path) await src.copy(dst.path);
+      final mb = (await dst.length()) / 1048576;
+      say('Got ${mb.toStringAsFixed(1)} MB, opening share sheet...');
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      final origin = Rect.fromLTWH(size.width / 2 - 1, size.height - 100, 2, 2);
+      final r = await SharePlus.instance.share(ShareParams(files: [XFile(dst.path)], sharePositionOrigin: origin));
+      say('Share result: ${r.status.name}', 6);
+    } catch (e) {
+      say('Could not share: $e', 12);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tiles = <_ToolTile>[
+      _ToolTile(
+        icon: Icons.bookmarks_outlined,
+        title: 'Saved search',
+        subtitle: 'X, LPSG and TikTok saves, by words or meaning',
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SavedSearchPage())),
+      ),
+      _ToolTile(
+        icon: Icons.play_circle_outline,
+        title: 'Drive videos',
+        subtitle: 'Browse your Drive videos and open them in VLC (opens in Safari)',
+        onTap: () => _external('http://100.123.180.107:8097/'),
+        url: 'http://100.123.180.107:8097/',
+      ),
+      _ToolTile(
+        icon: Icons.video_library_outlined,
+        title: 'Photos video in VLC',
+        subtitle: 'Pick a video from Photos, tap VLC',
+        onTap: () => _photoToVlc(context),
+      ),
+      _ToolTile(
+        icon: Icons.smart_display_outlined,
+        title: 'Video test (in-app player)',
+        subtitle: 'Phase 0: plays a Drive video inside Vice with our own controls',
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ViceVideoPhase0Page())),
+      ),
+      _ToolTile(
+        icon: Icons.language,
+        title: 'Vice browser',
+        subtitle: 'The remote browser on the server (opens in Safari)',
+        onTap: () => _external(_browserUrl),
+        url: _browserUrl,
+      ),
+      _ToolTile(
+        icon: Icons.graphic_eq,
+        title: 'Live voice',
+        subtitle: 'Talk to Vice (opens the voice page)',
+        onTap: () => _external(_voiceUrl),
+        url: _voiceUrl,
+      ),
+      _ToolTile(
+        icon: Icons.lock_outline,
+        title: 'Private library',
+        subtitle: 'Hidden saved items, unlocked with Face ID (coming next)',
+        onTap: null,
+      ),
+    ];
+    return Scaffold(
+      appBar: AppBar(title: const Text('Tools')),
+      body: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: tiles.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 12),
+        itemBuilder: (context, i) => tiles[i].build(context),
+      ),
+    );
+  }
+}
+
+class _ToolTile {
+  const _ToolTile({required this.icon, required this.title, required this.subtitle, required this.onTap, this.url});
+  final String? url;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback? onTap;
+
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final enabled = onTap != null;
+    final card = Opacity(
+      opacity: enabled ? 1 : 0.5,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(color: cs.primary.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(14)),
+                child: Icon(icon, color: cs.primary),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 3),
+                    Text(subtitle, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+                  ],
+                ),
+              ),
+              if (enabled) Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
+            ],
+          ),
+        ),
+      ),
+    );
+    return enabled ? viceLinkMenu(onOpen: onTap!, url: url, shareText: url ?? title, child: card) : card;
+  }
+}

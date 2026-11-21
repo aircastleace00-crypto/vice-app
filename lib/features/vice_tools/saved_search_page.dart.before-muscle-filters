@@ -1,0 +1,334 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+
+import '../../shared/utils/conversation_context_menu.dart' show ConduitContextMenuAction;
+import 'vice_menus.dart';
+
+const String kSavedSearchBase = 'https://vice.tailc49f8c.ts.net:8443';
+
+class SavedItem {
+  SavedItem({
+    required this.id,
+    required this.source,
+    required this.kind,
+    required this.url,
+    required this.author,
+    required this.title,
+    required this.collection,
+    required this.thumb,
+  });
+
+  factory SavedItem.fromJson(Map<String, dynamic> j) => SavedItem(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        source: (j['source'] ?? '').toString(),
+        kind: (j['kind'] ?? '').toString(),
+        url: (j['url'] ?? '').toString(),
+        author: (j['author'] ?? '').toString(),
+        title: (j['title'] ?? '').toString(),
+        collection: (j['collection'] ?? '').toString(),
+        thumb: (j['thumb'] ?? '').toString(),
+      );
+
+  final int id;
+  final String source;
+  final String kind;
+  final String url;
+  final String author;
+  final String title;
+  final String collection;
+  final String thumb;
+}
+
+/// Native search over everything saved from X, LPSG and TikTok (served by the Vice search server).
+class SavedSearchPage extends StatefulWidget {
+  const SavedSearchPage({super.key});
+
+  @override
+  State<SavedSearchPage> createState() => _SavedSearchPageState();
+}
+
+class _SavedSearchPageState extends State<SavedSearchPage> {
+  final TextEditingController _q = TextEditingController();
+  final ScrollController _scroll = ScrollController();
+  final List<SavedItem> _items = [];
+  Map<String, int> _sources = {};
+  String? _source; // null = all
+  bool _mediaOnly = false;
+  int _total = 0;
+  bool _loading = false;
+  bool _done = false;
+  String? _error;
+  Timer? _debounce;
+  int _gen = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(() {
+      if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 600) _load();
+    });
+    _facets();
+    _reload();
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _q.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<dynamic> _get(String path, Map<String, String> params) async {
+    final uri = Uri.parse('$kSavedSearchBase$path').replace(queryParameters: params.isEmpty ? null : params);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    try {
+      final req = await client.getUrl(uri);
+      final res = await req.close().timeout(const Duration(seconds: 25));
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
+      return jsonDecode(body);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _facets() async {
+    try {
+      final d = await _get('/api/facets', {}) as Map<String, dynamic>;
+      final s = (d['sources'] as Map<String, dynamic>? ?? {}).map((k, v) => MapEntry(k, (v as num).toInt()));
+      if (mounted) setState(() => _sources = s);
+    } catch (_) {}
+  }
+
+  void _reload() {
+    _gen++;
+    setState(() {
+      _items.clear();
+      _done = false;
+      _error = null;
+    });
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (_loading || _done) return;
+    final gen = _gen;
+    setState(() => _loading = true);
+    try {
+      final params = <String, String>{
+        if (_q.text.trim().isNotEmpty) 'q': _q.text.trim(),
+        if (_source != null) 's': _source!,
+        if (_mediaOnly) 'm': '1',
+        'off': '${_items.length}',
+        'n': '40',
+      };
+      final d = await _get('/api/search', params) as Map<String, dynamic>;
+      if (gen != _gen || !mounted) return;
+      final got = [for (final r in (d['items'] as List? ?? const [])) SavedItem.fromJson(r as Map<String, dynamic>)];
+      setState(() {
+        _items.addAll(got);
+        _total = (d['total'] as num?)?.toInt() ?? _items.length;
+        if (got.isEmpty || _items.length >= _total) _done = true;
+      });
+    } catch (e) {
+      if (gen == _gen && mounted) setState(() => _error = 'Could not reach the search server. Is Tailscale on?');
+    } finally {
+      if (gen == _gen && mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _onChanged(String _) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 450), _reload);
+  }
+
+  Future<void> _open(SavedItem it) async {
+    final u = Uri.tryParse(it.url);
+    if (u != null) await launchUrl(u, mode: LaunchMode.externalApplication);
+  }
+
+  String _label(String s) => switch (s) { 'twitter' => 'X', 'tiktok' => 'TikTok', 'lpsg' => 'LPSG', _ => s };
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Saved search')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+            child: TextField(
+              controller: _q,
+              onChanged: _onChanged,
+              onSubmitted: (_) => _reload(),
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                hintText: 'Search words, topics or creators',
+                prefixIcon: const Icon(Icons.search),
+                isDense: true,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+            ),
+          ),
+          SizedBox(
+            height: 42,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              children: [
+                _chip('All', _source == null, () {
+                  _source = null;
+                  _reload();
+                }),
+                for (final e in _sources.entries)
+                  _chip('${_label(e.key)} ${e.value}', _source == e.key, () {
+                    _source = e.key;
+                    _reload();
+                  }),
+                _chip('Media only', _mediaOnly, () {
+                  _mediaOnly = !_mediaOnly;
+                  _reload();
+                }),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                _error ?? (_loading && _items.isEmpty ? 'Searching…' : '$_total results'),
+                style: TextStyle(color: _error != null ? cs.error : cs.onSurfaceVariant, fontSize: 12.5),
+              ),
+            ),
+          ),
+          Expanded(
+            child: GridView.builder(
+              controller: _scroll,
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 0.68,
+              ),
+              itemCount: _items.length + (_loading ? 1 : 0),
+              itemBuilder: (context, i) {
+                if (i >= _items.length) return const Center(child: CircularProgressIndicator());
+                return _card(_items[i], cs);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _chip(String label, bool on, VoidCallback onTap) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: on ? cs.primary : cs.surface.withValues(alpha: 0.0),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: on ? cs.primary : cs.outline.withValues(alpha: 0.4)),
+          ),
+          child: Text(label, style: TextStyle(color: on ? cs.onPrimary : cs.onSurface, fontSize: 13.5)),
+        ),
+      ),
+    );
+  }
+
+  Widget _card(SavedItem it, ColorScheme cs) {
+    final thumb = it.thumb.isEmpty ? null : '$kSavedSearchBase${it.thumb}';
+    return viceLinkMenu(
+      onOpen: () => _open(it),
+      url: it.url,
+      copyText: it.title,
+      shareText: it.url,
+      extra: [
+        if (it.author.isNotEmpty)
+          ConduitContextMenuAction(
+            cupertinoIcon: CupertinoIcons.person_crop_circle,
+            materialIcon: Icons.person_search,
+            label: 'More from ${it.author}',
+            onSelected: () async {
+              _q.text = it.author;
+              _reload();
+            },
+          ),
+      ],
+      child: GestureDetector(
+      onTap: () => _open(it),
+      child: Container(
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.4)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  thumb == null
+                      ? Container(color: cs.surfaceContainerHighest, child: const Icon(Icons.bookmark_outline))
+                      : Image.network(
+                          thumb,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Container(color: cs.surfaceContainerHighest, child: const Icon(Icons.image_not_supported_outlined)),
+                        ),
+                  Positioned(
+                    left: 6,
+                    top: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(8)),
+                      child: Text(_label(it.source), style: const TextStyle(color: Colors.white, fontSize: 11)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(9, 7, 9, 9),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    it.title.isEmpty ? it.url : it.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13, height: 1.25),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    it.author,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ));
+  }
+}

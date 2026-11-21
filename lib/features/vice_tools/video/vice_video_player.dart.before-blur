@@ -1,0 +1,603 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+/// Vice's own video player: Apple's player underneath (video_player uses AVPlayer on iOS),
+/// with VLC-style gestures drawn on top.
+///  - tap: show/hide controls
+///  - double-tap left/right: skip -/+5 s; double-tap and HOLD keeps skipping, video updates live
+///  - drag along the video or the bar: scrub; the video AND a thumbnail bubble update live
+///  - pinch: free-form zoom + pan (stays where you leave it; pinch back out to return)
+///  - long press: 2x while held; speed menu; lock; rotate
+/// Brightness/volume swipes, PiP, AirPlay, lock-screen controls and subtitles come in later phases.
+class ViceVideoPlayerPage extends StatefulWidget {
+  const ViceVideoPlayerPage({super.key, required this.url, required this.title, this.id});
+
+  final String url;
+  final String title;
+
+  /// Stable id for resume position (defaults to the url).
+  final String? id;
+
+  @override
+  State<ViceVideoPlayerPage> createState() => _ViceVideoPlayerPageState();
+}
+
+class _ViceVideoPlayerPageState extends State<ViceVideoPlayerPage> {
+  static const _skipSecs = 5;
+
+  late final VideoPlayerController _c;
+  VideoPlayerController? _pv; // second, muted player that only shows the scrub thumbnail
+  bool _pvReady = false;
+  bool _ready = false;
+  String? _error;
+  bool _controls = true;
+  bool _locked = false;
+  double _speed = 1.0;
+  double _speedBeforeHold = 1.0;
+  Timer? _hide;
+  Timer? _save;
+  String _flash = '';
+  Timer? _flashT;
+
+  // live seeking (one seek in flight at a time, always jumps to the newest target)
+  Duration? _wantSeek;
+  bool _seeking = false;
+  Duration? _pendingTarget; // where we are heading (position lags behind while seeking)
+  Duration? _pvWant;
+  bool _pvSeeking = false;
+
+  // scrubbing
+  bool _scrubbing = false;
+  Duration _scrubPos = Duration.zero;
+  double _scrubMs = 0;
+  String? _gesture; // null undecided, 'scrub', 'zoom', 'pan', 'none'
+  Offset _slop = Offset.zero;
+
+  // zoom
+  double _scale = 1;
+  Offset _offset = Offset.zero;
+  double _baseScale = 1;
+  Offset _baseOffset = Offset.zero;
+  Offset _startFocal = Offset.zero;
+  int _lastCount = 0;
+  Size _box = Size.zero;
+
+  // tap state machine (raw pointers, so double-tap-and-hold can repeat)
+  int _ptrs = 0;
+  DateTime? _lastUp;
+  Offset _lastUpPos = Offset.zero;
+  DateTime _downAt = DateTime.now();
+  Offset _downPos = Offset.zero;
+  bool _moved = false;
+  bool _dbl = false;
+  int _dir = 1;
+  Timer? _singleTapT;
+  Timer? _holdT;
+  Timer? _repeatT;
+
+  /// A video from this phone (picked from Photos) is passed as a file:// url.
+  bool get _isLocal => widget.url.startsWith('file://') || widget.url.startsWith('/');
+  String get _localPath => widget.url.startsWith('file://') ? Uri.parse(widget.url).toFilePath() : widget.url;
+  String get _key => 'vice_video_pos_${widget.id ?? widget.url}';
+
+  @override
+  void initState() {
+    super.initState();
+    _c = _isLocal
+        ? VideoPlayerController.file(File(_localPath), videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true, mixWithOthers: false))
+        : VideoPlayerController.networkUrl(
+            Uri.parse(widget.url),
+            videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true, mixWithOthers: false),
+          );
+    _c.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      await _c.initialize();
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getInt(_key) ?? 0;
+      final dur = _c.value.duration.inMilliseconds;
+      if (saved > 3000 && saved < dur * 0.95) await _c.seekTo(Duration(milliseconds: saved));
+      await _c.play();
+      await WakelockPlus.enable();
+      _save = Timer.periodic(const Duration(seconds: 5), (_) => _savePos());
+      _autoHide();
+      if (mounted) setState(() => _ready = true);
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  Future<void> _savePos() async {
+    if (!_c.value.isInitialized) return;
+    final p = _c.value.position.inMilliseconds;
+    final d = _c.value.duration.inMilliseconds;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_key, (d > 0 && p > d * 0.95) ? 0 : p); // watched at ~95%: restart next time
+  }
+
+  @override
+  void dispose() {
+    for (final t in [_hide, _save, _flashT, _singleTapT, _holdT, _repeatT]) {
+      t?.cancel();
+    }
+    _savePos();
+    WakelockPlus.disable();
+    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _pv?.dispose();
+    _c.dispose();
+    super.dispose();
+  }
+
+  // ---------- controls visibility ----------
+  void _autoHide() {
+    _hide?.cancel();
+    _hide = Timer(const Duration(seconds: 3), () {
+      if (mounted && _c.value.isPlaying && !_scrubbing) setState(() => _controls = false);
+    });
+  }
+
+  void _show() {
+    setState(() => _controls = true);
+    _autoHide();
+  }
+
+  void _flashText(String t, [int ms = 700]) {
+    _flashT?.cancel();
+    setState(() => _flash = t);
+    _flashT = Timer(Duration(milliseconds: ms), () {
+      if (mounted) setState(() => _flash = '');
+    });
+  }
+
+  // ---------- live seeking ----------
+  Future<void> _liveSeek(Duration t) async {
+    _wantSeek = t;
+    if (_seeking) return;
+    _seeking = true;
+    while (_wantSeek != null) {
+      final x = _wantSeek!;
+      _wantSeek = null;
+      try {
+        await _c.seekTo(x);
+      } catch (_) {}
+    }
+    _seeking = false;
+    _pendingTarget = null;
+  }
+
+  Future<void> _ensurePreview() async {
+    if (_pv != null) return;
+    final p = _isLocal
+        ? VideoPlayerController.file(File(_localPath), videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true))
+        : VideoPlayerController.networkUrl(Uri.parse(widget.url), videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
+    _pv = p;
+    try {
+      await p.initialize();
+      await p.setVolume(0);
+      if (mounted) setState(() => _pvReady = true);
+    } catch (_) {}
+  }
+
+  Future<void> _previewAt(Duration t) async {
+    unawaited(_ensurePreview());
+    final p = _pv;
+    if (p == null || !_pvReady) return;
+    _pvWant = t;
+    if (_pvSeeking) return;
+    _pvSeeking = true;
+    while (_pvWant != null) {
+      final x = _pvWant!;
+      _pvWant = null;
+      try {
+        await p.seekTo(x);
+      } catch (_) {}
+    }
+    _pvSeeking = false;
+  }
+
+  void _scrubTo(Duration t) {
+    final d = _c.value.duration;
+    final c = t < Duration.zero ? Duration.zero : (t > d ? d : t);
+    setState(() => _scrubPos = c);
+    _liveSeek(c);
+    _previewAt(c);
+  }
+
+  void _skipBy(int secs) {
+    final d = _c.value.duration;
+    final base = _pendingTarget ?? _c.value.position;
+    var t = base + Duration(seconds: secs);
+    if (t < Duration.zero) t = Duration.zero;
+    if (t > d) t = d;
+    _pendingTarget = t;
+    _liveSeek(t);
+    _flashText(secs > 0 ? '+$secs s' : '$secs s', 500);
+  }
+
+  void _setSpeed(double s) {
+    _speed = s;
+    _c.setPlaybackSpeed(s);
+    _flashText('${s}x');
+  }
+
+  Future<void> _rotate() async {
+    final land = MediaQuery.of(context).orientation == Orientation.landscape;
+    if (land) {
+      await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    } else {
+      await SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    }
+  }
+
+  String _fmt(Duration d) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    final h = d.inHours;
+    return h > 0 ? '$h:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}' : '${two(d.inMinutes)}:${two(d.inSeconds % 60)}';
+  }
+
+  // ---------- raw pointer tap logic (single tap, double tap, double tap + hold) ----------
+  void _down(PointerDownEvent e) {
+    _ptrs++;
+    if (_locked) return;
+    if (_ptrs > 1) {
+      _singleTapT?.cancel();
+      _holdT?.cancel();
+      _repeatT?.cancel();
+      _lastUp = null;
+      _dbl = false;
+      return;
+    }
+    final now = DateTime.now();
+    _downAt = now;
+    _downPos = e.position;
+    _moved = false;
+    final sameSide = _lastUp != null && (e.position.dx < _box.width / 2) == (_lastUpPos.dx < _box.width / 2);
+    if (_lastUp != null && now.difference(_lastUp!) < const Duration(milliseconds: 320) && sameSide) {
+      _singleTapT?.cancel();
+      _dbl = true;
+      _dir = e.position.dx < _box.width / 2 ? -1 : 1;
+      _skipBy(_dir * _skipSecs);
+      _holdT = Timer(const Duration(milliseconds: 300), () {
+        _repeatT = Timer.periodic(const Duration(milliseconds: 180), (_) => _skipBy(_dir * _skipSecs));
+      });
+    }
+  }
+
+  void _move(PointerMoveEvent e) {
+    if ((e.position - _downPos).distance > 14) _moved = true;
+  }
+
+  void _up(PointerUpEvent e) {
+    _ptrs = (_ptrs - 1).clamp(0, 10);
+    if (_locked) {
+      if (!_moved) _show();
+      return;
+    }
+    _holdT?.cancel();
+    _repeatT?.cancel();
+    if (_dbl) {
+      _dbl = false;
+      _lastUp = null;
+      return;
+    }
+    final quick = DateTime.now().difference(_downAt) < const Duration(milliseconds: 260);
+    if (!_moved && quick && _ptrs == 0) {
+      _lastUp = DateTime.now();
+      _lastUpPos = e.position;
+      _singleTapT?.cancel();
+      _singleTapT = Timer(const Duration(milliseconds: 330), () {
+        if (!mounted) return;
+        _controls ? setState(() => _controls = false) : _show();
+      });
+    } else {
+      _lastUp = null;
+    }
+  }
+
+  // ---------- scale gesture: scrub (1 finger, not zoomed), pan (1 finger, zoomed), zoom (2 fingers) ----------
+  void _scaleStart(ScaleStartDetails d) {
+    _gesture = null;
+    _slop = Offset.zero;
+    _lastCount = d.pointerCount;
+    _baseScale = _scale;
+    _baseOffset = _offset;
+    _startFocal = d.localFocalPoint;
+  }
+
+  Offset _clamp(Offset o, double s) {
+    final mx = _box.width * (s - 1) / 2;
+    final my = _box.height * (s - 1) / 2;
+    return Offset(o.dx.clamp(-mx, mx), o.dy.clamp(-my, my));
+  }
+
+  void _scaleUpdate(ScaleUpdateDetails d) {
+    if (_locked) return;
+    if (d.pointerCount != _lastCount) {
+      _lastCount = d.pointerCount;
+      _baseScale = _scale;
+      _baseOffset = _offset;
+      _startFocal = d.localFocalPoint;
+    }
+    final center = Offset(_box.width / 2, _box.height / 2);
+    if (d.pointerCount >= 2) {
+      _gesture = 'zoom';
+      final s = (_baseScale * d.scale).clamp(1.0, 8.0);
+      final p = (_startFocal - center - _baseOffset) / _baseScale;
+      final o = d.localFocalPoint - center - p * s;
+      setState(() {
+        _scale = s;
+        _offset = _clamp(o, s);
+      });
+      return;
+    }
+    if (_scale > 1.001) {
+      setState(() => _offset = _clamp(_offset + d.focalPointDelta, _scale));
+      return;
+    }
+    _slop += d.focalPointDelta;
+    if (_gesture == null && _slop.distance > 10) {
+      _gesture = _slop.dx.abs() > _slop.dy.abs() ? 'scrub' : 'none';
+      if (_gesture == 'scrub') {
+        _scrubbing = true;
+        _scrubMs = _c.value.position.inMilliseconds.toDouble();
+        _controls = true;
+        _hide?.cancel();
+      }
+    }
+    if (_gesture == 'scrub') {
+      // whole screen width = about 2 minutes
+      _scrubMs += d.focalPointDelta.dx / (_box.width == 0 ? 1 : _box.width) * 120000;
+      _scrubTo(Duration(milliseconds: _scrubMs.toInt().clamp(0, _c.value.duration.inMilliseconds)));
+    }
+  }
+
+  void _scaleEnd(ScaleEndDetails d) {
+    if (_scale < 1.02) {
+      _scale = 1;
+      _offset = Offset.zero;
+    }
+    if (_gesture == 'scrub') {
+      _scrubbing = false;
+      _autoHide();
+    }
+    _gesture = null;
+    if (mounted) setState(() {});
+  }
+
+  // ---------- UI ----------
+  @override
+  Widget build(BuildContext context) {
+    final v = _c.value;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: _error != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text('Could not play this video.\n$_error', style: const TextStyle(color: Colors.white70)),
+              ),
+            )
+          : !_ready
+              ? const Center(child: CircularProgressIndicator())
+              : LayoutBuilder(builder: (context, cons) {
+                  _box = Size(cons.maxWidth, cons.maxHeight);
+                  return Listener(
+                    onPointerDown: _down,
+                    onPointerMove: _move,
+                    onPointerUp: _up,
+                    onPointerCancel: (_) => _ptrs = (_ptrs - 1).clamp(0, 10),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPressStart: (_) {
+                        if (_locked || _dbl || _scale > 1.001) return;
+                        _speedBeforeHold = _speed;
+                        _setSpeed(2.0);
+                      },
+                      onLongPressEnd: (_) {
+                        if (_locked || _speed != 2.0) return;
+                        _setSpeed(_speedBeforeHold);
+                      },
+                      onScaleStart: _scaleStart,
+                      onScaleUpdate: _scaleUpdate,
+                      onScaleEnd: _scaleEnd,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ClipRect(
+                            child: Center(
+                              child: Transform(
+                                alignment: Alignment.center,
+                                transform: Matrix4.identity()
+                                  ..translate(_offset.dx, _offset.dy)
+                                  ..scale(_scale),
+                                child: AspectRatio(aspectRatio: v.aspectRatio, child: VideoPlayer(_c)),
+                              ),
+                            ),
+                          ),
+                          if (_flash.isNotEmpty)
+                            Center(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                                decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(14)),
+                                child: Text(_flash, style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w600)),
+                              ),
+                            ),
+                          if (_controls && !_locked) _overlay(v),
+                          if (_locked && _controls)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 48,
+                              child: Center(
+                                child: IconButton.filled(onPressed: () => setState(() => _locked = false), icon: const Icon(Icons.lock_open)),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+    );
+  }
+
+  Widget _overlay(VideoPlayerValue v) {
+    final pos = _scrubbing ? _scrubPos : v.position;
+    final total = v.duration.inMilliseconds == 0 ? 1 : v.duration.inMilliseconds;
+    final frac = (pos.inMilliseconds / total).clamp(0.0, 1.0);
+    return Container(
+      color: _scrubbing ? Colors.black26 : Colors.black38,
+      child: SafeArea(
+        child: Column(
+          children: [
+            Row(
+              children: [
+                IconButton(color: Colors.white, icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.of(context).maybePop()),
+                Expanded(child: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 16))),
+                PopupMenuButton<double>(
+                  icon: const Icon(Icons.speed, color: Colors.white),
+                  onSelected: _setSpeed,
+                  itemBuilder: (_) => [for (final s in const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]) PopupMenuItem(value: s, child: Text('${s}x${s == _speed ? '  ✓' : ''}'))],
+                ),
+                if (_scale > 1.001)
+                  IconButton(color: Colors.white, icon: const Icon(Icons.zoom_out_map), onPressed: () => setState(() {
+                        _scale = 1;
+                        _offset = Offset.zero;
+                      })),
+                IconButton(color: Colors.white, icon: const Icon(Icons.screen_rotation), onPressed: _rotate),
+                IconButton(color: Colors.white, icon: const Icon(Icons.lock_outline), onPressed: () => setState(() => _locked = true)),
+              ],
+            ),
+            const Spacer(),
+            if (!_scrubbing)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(iconSize: 36, color: Colors.white, icon: const Icon(Icons.replay_5), onPressed: () => _skipBy(-_skipSecs)),
+                  const SizedBox(width: 16),
+                  IconButton(
+                    iconSize: 64,
+                    color: Colors.white,
+                    icon: Icon(v.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled),
+                    onPressed: () {
+                      v.isPlaying ? _c.pause() : _c.play();
+                      _show();
+                    },
+                  ),
+                  const SizedBox(width: 16),
+                  IconButton(iconSize: 36, color: Colors.white, icon: const Icon(Icons.forward_5), onPressed: () => _skipBy(_skipSecs)),
+                ],
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: LayoutBuilder(builder: (context, c) {
+                const label = 52.0;
+                final barW = c.maxWidth - 2 * label;
+                const bw = 160.0, bh = 90.0;
+                final left = (label + barW * frac - bw / 2).clamp(0.0, c.maxWidth - bw);
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Row(
+                      children: [
+                        SizedBox(width: label, child: Text(_fmt(pos), style: const TextStyle(color: Colors.white))),
+                        Expanded(
+                          child: Slider(
+                            value: pos.inMilliseconds.clamp(0, total).toDouble(),
+                            max: total.toDouble(),
+                            onChangeStart: (_) {
+                              _scrubbing = true;
+                              _hide?.cancel();
+                            },
+                            onChanged: (x) => _scrubTo(Duration(milliseconds: x.toInt())),
+                            onChangeEnd: (_) {
+                              setState(() => _scrubbing = false);
+                              _autoHide();
+                            },
+                          ),
+                        ),
+                        SizedBox(width: label, child: Text(_fmt(v.duration), textAlign: TextAlign.right, style: const TextStyle(color: Colors.white))),
+                      ],
+                    ),
+                    if (_scrubbing)
+                      Positioned(
+                        left: left,
+                        bottom: 46,
+                        child: Container(
+                          width: bw,
+                          height: bh,
+                          decoration: BoxDecoration(
+                            color: Colors.black,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.white70, width: 1.5),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (_pvReady && _pv != null) FittedBox(fit: BoxFit.cover, clipBehavior: Clip.hardEdge, child: SizedBox(width: _pv!.value.size.width, height: _pv!.value.size.height, child: VideoPlayer(_pv!))),
+                              Align(
+                                alignment: Alignment.bottomCenter,
+                                child: Container(
+                                  width: double.infinity,
+                                  color: Colors.black54,
+                                  padding: const EdgeInsets.symmetric(vertical: 2),
+                                  child: Text(_fmt(pos), textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              }),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Phase 0 test list: known-good mp4s over https.
+class ViceVideoPhase0Page extends StatelessWidget {
+  const ViceVideoPhase0Page({super.key});
+
+  static const _tests = <(String, String)>[
+    ('NASA clip (H.264, 18 MB)', 'https://vice.tailc49f8c.ts.net:8448/vice-videos/NASA%20-%201491441845964001288.mp4'),
+    ('Baitgoons clip (9 MB)', 'https://vice.tailc49f8c.ts.net:8448/vice-videos/baitgoons%20-%202119647678468612096.mp4'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Video test (Phase 0)')),
+      body: ListView(
+        children: [
+          for (final t in _tests)
+            ListTile(
+              leading: const Icon(Icons.play_circle_outline),
+              title: Text(t.$1),
+              subtitle: const Text('https :8448, Apple player'),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ViceVideoPlayerPage(url: t.$2, title: t.$1))),
+            ),
+        ],
+      ),
+    );
+  }
+}
