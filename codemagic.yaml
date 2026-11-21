@@ -2,19 +2,38 @@ workflows:
   vice-ios-unsigned:
     name: Vice iOS (unsigned, signed later on vice)
     instance_type: mac_mini_m2
-    max_build_duration: 45
+    max_build_duration: 60
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
     environment:
       flutter: stable
       xcode: latest
       cocoapods: default
     scripts:
-      - name: Dependencies
-        script: flutter pub get
-      - name: Build unsigned
+      - name: Build unsigned and upload result to GitHub Releases
         script: |
-          flutter build ios --release --no-codesign
-          mkdir -p Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -qry Vice-unsigned.ipa Payload
-    artifacts:
-      - Vice-unsigned.ipa
+          set +e
+          REPO=aircastleace00-crypto/vice-app
+          TAG="build-${BUILD_NUMBER}"
+          {
+            flutter --version
+            flutter pub get
+            flutter build ios --release --no-codesign
+          } > build.log 2>&1
+          RC=$?
+          if [ $RC -eq 0 ]; then
+            mkdir -p Payload && cp -R build/ios/iphoneos/Runner.app Payload/ && zip -qry Vice-unsigned.ipa Payload
+            RC=$?
+          fi
+          REL=$(curl -s -X POST -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/$REPO/releases \
+                -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG (exit $RC)\",\"target_commitish\":\"main\",\"prerelease\":true}")
+          ID=$(echo "$REL" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("id",""))')
+          up() { curl -s -X POST -H "Authorization: token $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+                 --data-binary @"$1" "https://uploads.github.com/repos/$REPO/releases/$ID/assets?name=$1" > /dev/null; }
+          [ -n "$ID" ] && { tail -n 400 build.log > build-tail.log; up build-tail.log; [ -f Vice-unsigned.ipa ] && up Vice-unsigned.ipa; }
+          exit $RC
