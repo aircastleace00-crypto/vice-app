@@ -1,22 +1,75 @@
+# Dart-only update shipped from GitHub's macOS runner (no MacBook). Needs secret SHOREBIRD_TOKEN.
+# Run: Actions > patch > Run workflow, release = e.g. 4.2.2+157
 name: release
 on: workflow_dispatch
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 90
+    runs-on: macos-26          # pin; must match the Xcode the release was built with (check probe output)
+    timeout-minutes: 60
     env: { SHOREBIRD_TOKEN: "${{ secrets.SHOREBIRD_TOKEN }}" }
     steps:
       - uses: actions/checkout@v4
-      - uses: shorebirdtech/setup-shorebird@v1
-        with: { cache: true }
-      - uses: actions/cache@v4
         with:
-          path: |
-            ~/.pub-cache
-            ios/Pods
-          key: pods-${{ hashFiles('pubspec.lock','ios/Podfile.lock') }}
-          restore-keys: pods-
-      - run: |
+          fetch-depth: 0
+      - uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+          flutter-version: '3.50.1'
+      - name: Generate Dart sources for the clean checkout
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          dart run build_runner build --workspace
+          test -s packages/conduit_core/lib/models/chat_message.freezed.dart
+          test -s packages/conduit_core/lib/models/chat_message.g.dart
+          dart pub get --directory tool/pigeon_codegen --enforce-lockfile
+          dart tool/pigeon_codegen/bin/generate.dart
+          test -s lib/platform/conduit_platform_apis.g.dart
+          git diff --exit-code -- ios/Runner/ConduitPlatformApis.g.swift
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Generate KaTeX tables and font data
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --prefix third_party/katex/reference
+          python3 -m venv "$RUNNER_TEMP/katex-font-tools"
+          "$RUNNER_TEMP/katex-font-tools/bin/pip" install 'fonttools==4.61.1'
+          cd third_party/katex/packages/katex
+          for generator in gen_font_metrics gen_font_bytes gen_spacing gen_svg_geometry gen_symbols; do
+            dart "tool/$generator.dart"
+          done
+          "$RUNNER_TEMP/katex-font-tools/bin/python" tool/gen_glyph_paths.py
+          test -s lib/src/font/embedded_fonts.g.dart
+          test -s lib/src/font/font_metrics_data.g.dart
+          test -s lib/src/svg/glyph_paths.g.dart
+          test -s lib/src/svg/svg_geometry.g.dart
+          test -s lib/src/symbols/spacing_data.g.dart
+          test -s lib/src/symbols/symbols.g.dart
+      - name: seed CocoaPods cache (onnxruntime host retired)
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          gh release download pods-cache -p podcache-onnx.tgz -R ${{ github.repository }}
+          set -euo pipefail
+          cache_root="${CP_CACHE_DIR:-$HOME/Library/Caches/CocoaPods}"
+          pods="$cache_root/Pods"
+          version=$(pod --version)
+          if [[ -f "$pods/VERSION" && $(cat "$pods/VERSION") != "$version" ]]; then
+            echo 'CocoaPods cache was created by a different version' >&2
+            exit 1
+          fi
+          mkdir -p "$pods"
+          tar -xzf podcache-onnx.tgz -C "$cache_root"
+          printf '%s  %s\n' '52953f808ec6e0eb4d16a736590332bcf3d1d69ccddc8ceb00f8be825c8026a1' '.github/dependencies/onnxruntime-objc-1.22.0.tgz' | shasum -a 256 -c -
+          tar -xzf '.github/dependencies/onnxruntime-objc-1.22.0.tgz' -C "$cache_root"
+          test -d "$pods/Release/onnxruntime-objc/1.22.0-83d28"
+          test -f "$pods/Specs/Release/onnxruntime-objc/1.22.0-83d28.podspec.json"
+          test -d "$pods/Release/onnxruntime-c/1.22.0-7f778/onnxruntime.xcframework"
+          test -f "$pods/Specs/Release/onnxruntime-c/1.22.0-7f778.podspec.json"
+          printf '%s\n' "$version" > "$pods/VERSION"
+      - name: Shorebird release (no codesign)
+        run: |
+          set -euo pipefail
           for i in 1 2 3; do shorebird release ios --flutter-version=3.50.1 --no-confirm -- --no-codesign && exit 0; echo retry $i; sleep 20; done; exit 1
       - run: |
           cd build/ios/archive
