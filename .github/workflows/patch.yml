@@ -14,4 +14,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: shorebirdtech/setup-shorebird@v1
         with: { cache: true }
+      - name: seed CocoaPods cache (onnxruntime host retired)
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          gh release download pods-cache -p podcache-onnx.tgz -R ${{ github.repository }}
+          mkdir -p ~/Library/Caches/CocoaPods && tar xzf podcache-onnx.tgz -C ~/Library/Caches/CocoaPods
       - run: shorebird patch ios --release-version=${{ inputs.release }} --no-codesign --allow-asset-diffs --track=staging --no-confirm
