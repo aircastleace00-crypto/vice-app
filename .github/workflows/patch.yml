@@ -18,5 +18,17 @@ jobs:
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           gh release download pods-cache -p podcache-onnx.tgz -R ${{ github.repository }}
-          mkdir -p ~/Library/Caches/CocoaPods && tar xzf podcache-onnx.tgz -C ~/Library/Caches/CocoaPods
+          set -euo pipefail
+          cache_root="${CP_CACHE_DIR:-$HOME/Library/Caches/CocoaPods}"
+          pods="$cache_root/Pods"
+          version=$(pod --version)
+          if [[ -f "$pods/VERSION" && $(cat "$pods/VERSION") != "$version" ]]; then
+            echo 'CocoaPods cache was created by a different version' >&2
+            exit 1
+          fi
+          mkdir -p "$pods"
+          tar -xzf podcache-onnx.tgz -C "$cache_root"
+          test -d "$pods/Release/onnxruntime-c/1.22.0-7f778/onnxruntime.xcframework"
+          test -f "$pods/Specs/Release/onnxruntime-c/1.22.0-7f778.podspec.json"
+          printf '%s\n' "$version" > "$pods/VERSION"
       - run: shorebird patch ios --release-version=${{ inputs.release }} --no-codesign --allow-asset-diffs --track=staging --no-confirm
