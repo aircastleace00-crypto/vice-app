@@ -1,0 +1,24 @@
+name: release
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env: { SHOREBIRD_TOKEN: "${{ secrets.SHOREBIRD_TOKEN }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shorebirdtech/setup-shorebird@v1
+        with: { cache: true }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            ios/Pods
+          key: pods-${{ hashFiles('pubspec.lock','ios/Podfile.lock') }}
+          restore-keys: pods-
+      - run: shorebird release ios --flutter-version=3.50.1 --no-confirm -- --no-codesign
+      - run: |
+          cd build/ios/archive
+          zip -qry "$GITHUB_WORKSPACE/Runner.xcarchive.zip" Runner.xcarchive
+      - uses: actions/upload-artifact@v4
+        with: { name: Vice-xcarchive, path: Runner.xcarchive.zip, retention-days: 3 }
