@@ -14,4 +14,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: shorebirdtech/setup-shorebird@v1
         with: { cache: true }
-      - run: shorebird patch ios --release-version=${{ inputs.release }} --no-codesign --allow-asset-diffs --no-confirm
+      - run: shorebird patch ios --release-version=${{ inputs.release }} --no-codesign --allow-asset-diffs --staging --no-confirm
