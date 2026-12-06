@@ -16,7 +16,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: shorebirdtech/setup-shorebird@v1
-        with: { cache: true }
+        with:
+          cache: true
+          flutter-version: '3.50.1'
+      - name: Generate Dart sources for the clean checkout
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          dart run build_runner build --workspace
+          test -s packages/conduit_core/lib/models/chat_message.freezed.dart
+          test -s packages/conduit_core/lib/models/chat_message.g.dart
       - name: seed CocoaPods cache (onnxruntime host retired)
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |

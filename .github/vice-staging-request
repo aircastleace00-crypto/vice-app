@@ -1,2 +1,2 @@
-4.2.2+160
-# Capture verbose diagnostics for the Xcode archive failure.
+4.2.2+162
+# build Dart generated files before publishing

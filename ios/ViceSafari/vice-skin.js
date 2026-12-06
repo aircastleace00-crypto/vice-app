@@ -39,6 +39,7 @@
   }
 
   // ---------- global style: hide system controls only on skinned videos ----------
+  var PLAYER_WRAPPERS = '.kt-player,.video-js,.jwplayer,.plyr,.mejs__container';
   var STYLE_ID = 'vice-skin-style';
   function ensureStyle() {
     if (document.getElementById(STYLE_ID)) return;
@@ -47,7 +48,10 @@
     s.textContent =
       'video[data-vice-skin]::-webkit-media-controls,video[data-vice-skin]::-webkit-media-controls-panel,video[data-vice-skin]::-webkit-media-controls-start-playback-button,' +
       'video[data-vice-skin]::-webkit-media-controls-overlay-play-button{display:none!important;-webkit-appearance:none!important;opacity:0!important}' +
-      'video[data-vice-skin]{-webkit-touch-callout:none}';
+      'video[data-vice-skin]{-webkit-touch-callout:none}' +
+      '[data-vice-replaced-controls] .fp-controls,[data-vice-replaced-controls] .vjs-control-bar,' +
+      '[data-vice-replaced-controls] .jw-controls,[data-vice-replaced-controls] .plyr__controls,' +
+      '[data-vice-replaced-controls] .mejs__controls{display:none!important}';
     (document.head || document.documentElement).appendChild(s);
   }
 
@@ -421,7 +425,7 @@
     if (this.rot) {
       v.style.cssText = (this.savedStyle || '') + ';' + base + 'left:0!important;top:0!important;width:' + vh + 'px!important;height:' + vw + 'px!important;transform-origin:0 0!important;transform:translateX(' + vw + 'px) rotate(90deg)!important;';
     } else {
-      v.style.cssText = (this.savedStyle || '') + ';' + base + 'left:0!important;top:0!important;width:100vw!important;height:100vh!important;transform:none!important;';
+      v.style.cssText = (this.savedStyle || '') + ';' + base + 'left:0!important;top:0!important;width:' + vw + 'px!important;height:' + vh + 'px!important;transform:none!important;';
     }
     this.layout();
   };
@@ -474,6 +478,11 @@
     this.savedAttrs = { controls: v.hasAttribute('controls') };
     v.removeAttribute('controls');
     v.setAttribute('data-vice-skin', '1');
+    var wrapper = v.closest(PLAYER_WRAPPERS);
+    if (wrapper && wrapper.querySelectorAll('video').length === 1) {
+      this.replacedControls = wrapper;
+      wrapper.setAttribute('data-vice-replaced-controls', '');
+    }
     document.documentElement.appendChild(this.host);
     this.on = true;
     this.w.classList.remove('bad', 'buf');
@@ -494,8 +503,11 @@
     this.host.style.display = 'none';
     try { this.host.remove(); } catch (_) {}
     v.removeAttribute('data-vice-skin');
-    if (restoreNative && this.savedAttrs.controls !== false) v.setAttribute('controls', '');
-    else if (restoreNative) v.setAttribute('controls', '');
+    if (this.replacedControls) {
+      this.replacedControls.removeAttribute('data-vice-replaced-controls');
+      this.replacedControls = null;
+    }
+    if (restoreNative && this.savedAttrs && this.savedAttrs.controls) v.setAttribute('controls', '');
     this.dismissed = restoreNative ? Date.now() : 0;
     var i = activeList.indexOf(this); if (i >= 0) activeList.splice(i, 1);
   };
@@ -539,7 +551,7 @@
       if (!eligible(v)) return;
       var tapped = Date.now() - lastGesture < 2500;
       if (!tapped) return;                       // autoplay / muted previews stay untouched
-      // native-first: the site's own player stays until fullscreen (see takeFs below)
+      skinFor(v).activate();
     } catch (err) { dbg('onPlay ' + (err && err.message)); }
   }
   document.addEventListener('play', onPlay, true);
@@ -562,9 +574,9 @@
   function videoIn(el) { return !el ? null : el.tagName === 'VIDEO' ? el : (el.querySelector ? el.querySelector('video') : null); }
   // Site buttons can enter Vice fullscreen before Safari opens its native player.
   // Require a labelled fullscreen control and exactly one nearby video.
-  var fullscreenControls = 'button,[role="button"],[aria-label],[title],.vjs-fullscreen-control,.jw-icon-fullscreen,.plyr__control[data-plyr="fullscreen"]';
+  var fullscreenControls = 'button,[role="button"],[aria-label],[title],.vjs-fullscreen-control,.jw-icon-fullscreen,.plyr__control[data-plyr="fullscreen"],.kt-player .fp-fullscreen';
   function fullscreenButtonVideo(button) {
-    var known = button.matches('.vjs-fullscreen-control,.jw-icon-fullscreen,[data-plyr="fullscreen"]');
+    var known = button.matches('.vjs-fullscreen-control,.jw-icon-fullscreen,[data-plyr="fullscreen"],.kt-player .fp-fullscreen');
     var label = (button.getAttribute('aria-label') || button.getAttribute('title') || button.textContent || '').trim();
     if (!known && !/^(enter\s+)?full[ -]?screen$/i.test(label)) return null;
     for (var container = button.parentElement; container && container !== document.body; container = container.parentElement) {
