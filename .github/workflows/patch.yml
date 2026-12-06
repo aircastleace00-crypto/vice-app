@@ -1,0 +1,17 @@
+# Dart-only update shipped from GitHub's macOS runner (no MacBook). Needs secret SHOREBIRD_TOKEN.
+# Run: Actions > patch > Run workflow, release = e.g. 4.2.2+157
+name: patch
+on:
+  workflow_dispatch:
+    inputs:
+      release: { description: "release version to patch", required: true }
+jobs:
+  patch:
+    runs-on: macos-26          # pin; must match the Xcode the release was built with (check probe output)
+    timeout-minutes: 60
+    env: { SHOREBIRD_TOKEN: "${{ secrets.SHOREBIRD_TOKEN }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shorebirdtech/setup-shorebird@v1
+        with: { cache: true }
+      - run: shorebird patch ios --release-version=${{ inputs.release }} --no-codesign --allow-asset-diffs --no-confirm
