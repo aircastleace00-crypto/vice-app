@@ -1,2 +1,2 @@
 4.2.2+162
-# build Dart generated files before publishing
+# generate Dart and Pigeon bindings before building

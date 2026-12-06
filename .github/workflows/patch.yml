@@ -26,6 +26,10 @@ jobs:
           dart run build_runner build --workspace
           test -s packages/conduit_core/lib/models/chat_message.freezed.dart
           test -s packages/conduit_core/lib/models/chat_message.g.dart
+          dart pub get --directory tool/pigeon_codegen --enforce-lockfile
+          dart tool/pigeon_codegen/bin/generate.dart
+          test -s lib/platform/conduit_platform_apis.g.dart
+          git diff --exit-code -- ios/Runner/ConduitPlatformApis.g.swift
       - name: seed CocoaPods cache (onnxruntime host retired)
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
