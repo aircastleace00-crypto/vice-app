@@ -1732,6 +1732,3 @@ class _KeyboardDismissOnScroll extends StatelessWidget {
     );
   }
 }
-
-// nomac4 cloud-patch test 2026-12-06
-const String kCloudPatchTest = "nomac4";

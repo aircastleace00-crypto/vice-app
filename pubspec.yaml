@@ -1,6 +1,6 @@
 name: conduit
 description: Open-source mobile client for Open-WebUI
-version: 4.2.2+157
+version: 4.2.2+160
 publish_to: 'none'
 
 environment:

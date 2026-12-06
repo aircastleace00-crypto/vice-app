@@ -74,7 +74,7 @@
     this.fs = false;
     this.rot = false;
     this.speedMode = false;
-    this.ctlVisible = true;
+    this.ctlVisible = false;
     this.hideT = 0;
     this.savedStyle = null;
     this.savedAttrs = {};
@@ -93,13 +93,13 @@
     var self = this, v = this.v;
     var host = document.createElement('div');
     host.setAttribute('data-vice-skin-host', '1');
-    host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483646;display:none;pointer-events:auto;contain:layout;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent';
+    host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483646;display:none;pointer-events:auto;contain:layout;touch-action:pan-y;will-change:transform;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent';
     var root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
     root.innerHTML =
       '<style>' +
       ':host{all:initial}' +
       '*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}' +
-      '.w{position:absolute;inset:0;font:500 13px -apple-system,Helvetica,Arial,sans-serif;color:#fff;overflow:hidden;touch-action:none}' +
+      '.w{position:absolute;inset:0;font:500 13px -apple-system,Helvetica,Arial,sans-serif;color:#fff;overflow:hidden;touch-action:pan-y}' +
       '.shade{position:absolute;inset:0;background:linear-gradient(#000a 0,#0000 22%,#0000 62%,#000b 100%);opacity:0;transition:opacity .18s;pointer-events:none}' +
       '.ui{position:absolute;inset:0;opacity:0;transition:opacity .18s;pointer-events:none}' +
       '.w.show .ui,.w.show .shade{opacity:1}' +
@@ -109,9 +109,10 @@
       '.b svg{width:24px;height:24px;fill:#fff;pointer-events:none}' +
       '.top{position:absolute;left:0;right:0;top:0;padding:max(6px,env(safe-area-inset-top)) 6px 0;height:56px;pointer-events:none}' +
       '.top .t{position:absolute;left:56px;right:150px;top:10px;height:36px;line-height:36px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;opacity:.92}' +
-      '#x{left:4px;top:6px}#sv{right:98px;top:6px}#pip{right:50px;top:6px}#fsb{right:2px;top:6px}' +
-      '.mid{position:absolute;left:50%;top:50%;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:38px;background:#43189ad9;display:flex;align-items:center;justify-content:center;pointer-events:none;transition:transform .12s,opacity .18s;opacity:0}' +
-      '.w.show .mid,.w.paused .mid{opacity:1;pointer-events:auto}' +
+      '#x{left:4px;top:6px}#sv{right:98px;top:6px}#pip{right:50px;top:6px}' +
+      '.top,.thin,#pp,#sp{display:none}.w.fs .top{display:block}.w.fs .thin{display:block}.w.fs #pp,.w.fs #sp{display:flex}' +
+      '.mid{position:absolute;left:50%;top:50%;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:38px;background:#00000073;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;pointer-events:none;transition:transform .12s,opacity .18s;opacity:0}' +
+      '.w.show .mid{opacity:1;pointer-events:auto}' +
       '.mid svg{width:38px;height:38px;fill:#fff}' +
       '.mid:active{transform:scale(.92)}' +
       '.bot{position:absolute;left:0;right:0;bottom:0;padding:0 10px max(8px,env(safe-area-inset-bottom));height:120px;pointer-events:none}' +
@@ -120,16 +121,16 @@
       '.tl{position:absolute;left:12px;right:12px;bottom:max(46px,calc(env(safe-area-inset-bottom) + 38px));height:36px;touch-action:none}' +
       '.tl .tr{position:absolute;left:0;right:0;top:15px;height:4px;border-radius:2px;background:#ffffff40;overflow:hidden}' +
       '.tl .bf{position:absolute;left:0;top:0;bottom:0;background:#ffffff40}' +
-      '.tl .pg{position:absolute;left:0;top:0;bottom:0;background:#8b5cf6}' +
+      '.tl .pg{position:absolute;left:0;top:0;bottom:0;background:#fff}' +
       '.tl .kn{position:absolute;top:10px;width:14px;height:14px;margin-left:-7px;border-radius:7px;background:#fff;box-shadow:0 0 6px #000a}' +
       '.tl.dr .kn{transform:scale(1.35)}' +
       '.thin{position:absolute;left:0;right:0;top:0;height:20px;touch-action:none;pointer-events:none}' +
       '.thin .tr{position:absolute;left:0;right:0;top:3px;height:2px;background:#ffffff33}' +
       '.thin .wn{position:absolute;top:2px;height:4px;border:1px solid #ffffffa6;border-radius:2px;background:#ffffff1f}' +
-      '.thin .pg{position:absolute;left:0;top:3px;height:2px;background:#8b5cf6}' +
+      '.thin .pg{position:absolute;left:0;top:3px;height:2px;background:#fff}' +
       '.thin .kn{position:absolute;top:0;width:8px;height:8px;margin-left:-4px;border-radius:4px;background:#fff}' +
       '.row{position:absolute;left:0;right:0;bottom:max(2px,calc(env(safe-area-inset-bottom) - 6px));height:44px}' +
-      '#pp{left:2px;bottom:0}#sp{right:52px;bottom:0}#rt{right:2px;bottom:0;display:none}' +
+      '#pp{left:2px;bottom:0}#fsb{right:2px;bottom:0}#sp{right:102px;bottom:0}#rt{right:52px;bottom:0;display:none}' +
       '.w.fs.land #sp{left:2px;right:auto}.w.fs.land #pp{left:56px}' +
       '.w.fs #rt{display:flex}' +
       '.sp{position:absolute;left:50%;top:18%;transform:translateX(-50%);background:#000a;border-radius:18px;padding:8px 16px;font:700 20px -apple-system,sans-serif;opacity:0;transition:opacity .15s;pointer-events:none}' +
@@ -137,30 +138,29 @@
       '.hint{position:absolute;top:44%;font:700 15px -apple-system,sans-serif;background:#000a;border-radius:18px;padding:8px 14px;opacity:0;transition:opacity .2s;pointer-events:none}' +
       '.hint.on{opacity:1}' +
       '#hl{left:14%}#hr{right:14%}' +
-      '.spin{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:3px solid #ffffff40;border-top-color:#8b5cf6;border-radius:50%;animation:s 0.8s linear infinite;display:none;pointer-events:none}' +
+      '.spin{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:3px solid #ffffff40;border-top-color:#fff;border-radius:50%;animation:s 0.8s linear infinite;display:none;pointer-events:none}' +
       '.w.buf .spin{display:block}@keyframes s{to{transform:rotate(360deg)}}' +
       '.err{position:absolute;left:12%;right:12%;top:38%;background:#000d;border-radius:14px;padding:14px;text-align:center;display:none}' +
       '.w.bad .err{display:block}.w.bad .mid{display:none}' +
       '.toast{position:absolute;left:50%;bottom:130px;transform:translateX(-50%);background:#000c;border-radius:18px;padding:8px 14px;opacity:0;transition:opacity .2s;pointer-events:none;white-space:nowrap}' +
       '.toast.on{opacity:1}' +
-      '.w.paused .shade{opacity:1}' +
-      '</style>' +
-      '<div class="w show paused" id="w">' +
+            '</style>' +
+      '<div class="w paused" id="w">' +
       '<div class="shade"></div>' +
       '<div class="spin"></div>' +
-      '<div class="err">This video could not play here.<br><br><button class="b" id="eb" style="position:static;margin:auto;background:#43189a;pointer-events:auto">Give it back to the page</button></div>' +
+      '<div class="err">This video could not play here.<br><br><button class="b" id="eb" style="position:static;margin:auto;background:#ffffff33;pointer-events:auto">Give it back to the page</button></div>' +
       '<div class="sp" id="spl"></div><div class="hint" id="hl"></div><div class="hint" id="hr"></div>' +
       '<div class="toast" id="to"></div>' +
       '<div class="ui">' +
       '<div class="top"><button class="b" id="x" aria-label="Close">' + svg('M18 6L6 18M6 6l12 12', 1) + '</button><div class="t" id="tt"></div>' +
       '<button class="b" id="sv" aria-label="Save to Vice">' + svg('M5 3h14v18l-7-4-7 4z') + '</button>' +
       '<button class="b" id="pip" aria-label="Picture in picture"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 5h18v14H3zM5 7v10h14V7zM11 11h8v6h-8z"/></svg></button>' +
-      '<button class="b" id="fsb" aria-label="Full screen">' + svg('M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z') + '</button></div>' +
+      '</div>' +
       '<div class="mid" id="mid"></div>' +
       '<div class="thin" id="thin"><div class="tr"></div><div class="wn" id="wn"></div><div class="pg" id="tpg"></div><div class="kn" id="tkn"></div></div>' +
       '<div class="tm"><span id="cur">0:00</span> <span class="d">/ <span id="dur">0:00</span></span></div>' +
       '<div class="tl" id="tl"><div class="tr"><div class="bf" id="bf"></div><div class="pg" id="pg"></div></div><div class="kn" id="kn"></div></div>' +
-      '<div class="row"><button class="b" id="pp" aria-label="Play"></button><button class="b" id="sp" aria-label="Speed">1x</button><button class="b" id="rt" aria-label="Rotate">' + svg('M7 4v4H3M7 8a9 9 0 1 1-2 6') + '</button></div>' +
+      '<div class="row"><button class="b" id="pp" aria-label="Play"></button><button class="b" id="sp" aria-label="Speed">1x</button><button class="b" id="rt" aria-label="Rotate">' + svg('M7 4v4H3M7 8a9 9 0 1 1-2 6') + '</button><button class="b" id="fsb" aria-label="Full screen">' + svg('M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z') + '</button></div>' +
       '</div></div>';
     this.host = host;
     this.root = root;
@@ -202,7 +202,6 @@
     pp.innerHTML = playing ? svg('M6 5h4v14H6zM14 5h4v14h-4z') : svg('M8 5v14l11-7z');
     this.$('mid').innerHTML = svgBig(playing);
     this.w.classList.toggle('paused', !playing);
-    if (!playing) { this.ctlVisible = true; this.w.classList.add('show'); }
   };
 
   // ---------- surface gestures: tap, double-tap seek, drag seek / speed slide ----------
@@ -213,13 +212,20 @@
       if (e.target !== w && !(e.target.classList && (e.target.classList.contains('shade')))) { if (!this.isSurface(e.target)) return; }
       if (e.touches.length !== 1) { st = null; return; }
       var t = e.touches[0];
-      st = { x: t.clientX, y: t.clientY, t0: Date.now(), moved: false, base: self.v.currentTime, rate: self.v.playbackRate, vol: 0 };
+      st = { x: t.clientX, y: t.clientY, t0: Date.now(), moved: false, base: self.v.currentTime, rate: self.v.playbackRate, vol: 0, sy: window.scrollY || 0, vert: false, dy: 0 };
     }).bind(this), { passive: true });
     w.addEventListener('touchmove', safe(function (e) {
       if (!st) return;
       var t = e.touches[0], dx = t.clientX - st.x, dy = t.clientY - st.y;
       if (!st.moved && Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
       st.moved = true;
+      if (Math.abs(dy) > Math.abs(dx) * 1.2) {
+        // vertical: the page scrolls (not full screen); in full screen it is the exit / enter swipe
+        st.vert = true; st.dy = dy;
+        if (self.fs && e.cancelable) e.preventDefault();
+        return;
+      }
+      if (st.vert) return;
       e.preventDefault();
       var wd = self.geomW();
       if (self.speedMode) {
@@ -235,6 +241,11 @@
     w.addEventListener('touchend', safe(function (e) {
       if (!st) return;
       var s = st; st = null;
+      if (s.moved && s.vert) {
+        if (self.fs && s.dy > 70) self.exitFs();
+        else if (!self.fs && s.dy < -80 && Date.now() - s.t0 < 450 && Math.abs((window.scrollY || 0) - s.sy) < 4) self.enterFs();
+        return;
+      }
       if (s.moved) { self.hideSay('spl'); self.poke(); return; }
       if (Date.now() - s.t0 > 500) return;
       var now = Date.now(), x = s.x, r = w.getBoundingClientRect();
@@ -328,17 +339,16 @@
     if (why === 'playing' || why === 'seeked' || why === 'pause') this.w.classList.remove('buf');
     if (why === 'error') { this.w.classList.add('bad'); }
     if (why === 'ratechange') $('sp').textContent = (v.playbackRate === 1 ? '1' : String(+v.playbackRate.toFixed(2))) + 'x';
-    if (!v.paused && this.ctlVisible && !this.hideT) this.poke();
   };
 
   // ---------- controls fade ----------
   Skin.prototype.poke = function () {
     var self = this; this.ctlVisible = true; this.w.classList.add('show');
     clearTimeout(this.hideT); this.hideT = 0;
-    this.hideT = setTimeout(function () { self.hideT = 0; if (!self.v.paused && !self.speedMode) { self.ctlVisible = false; self.w.classList.remove('show'); } }, 2800);
+    this.hideT = setTimeout(function () { self.hideT = 0; if (!self.v.paused && !self.speedMode) { self.ctlVisible = false; self.w.classList.remove('show'); } }, 2500);
   };
   Skin.prototype.toggleControls = function () {
-    if (this.ctlVisible && !this.v.paused) { this.ctlVisible = false; this.w.classList.remove('show'); clearTimeout(this.hideT); this.hideT = 0; }
+    if (this.ctlVisible) { this.ctlVisible = false; this.w.classList.remove('show'); clearTimeout(this.hideT); this.hideT = 0; }
     else this.poke();
   };
 
@@ -350,7 +360,7 @@
   Skin.prototype.setRate = function (r) { this.v.playbackRate = r; this.say(r + 'x', 'spl'); var self = this; clearTimeout(this._rt); this._rt = setTimeout(function () { self.hideSay('spl'); }, 700); };
   Skin.prototype.toggleSpeedMode = function () {
     this.speedMode = !this.speedMode;
-    if (this.speedMode) { this.toast('Slide left or right on the picture'); this.$('sp').style.background = '#43189a'; }
+    if (this.speedMode) { this.toast('Slide left or right on the picture'); this.$('sp').style.background = '#ffffff40'; }
     else { this.setRate(1); this.$('sp').style.background = ''; }
   };
   Skin.prototype.pip = function () {
@@ -425,6 +435,7 @@
     if (!IS_TOP) { try { parent.postMessage({ viceSkinFs: 1, on: false }, '*'); } catch (_) {} }
     try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (_) {}
     this.layout();
+    if (this.fsOnly) { this.fsOnly = false; this.deactivate(true); }
   };
 
   // ---------- placement ----------
@@ -434,12 +445,16 @@
       h.style.cssText = h.style.cssText.replace(/transform[^;]*;?/g, '');
       h.style.left = '0px'; h.style.top = '0px'; h.style.width = innerHeight + 'px'; h.style.height = innerWidth + 'px';
       h.style.transformOrigin = '0 0'; h.style.transform = 'translateX(' + innerWidth + 'px) rotate(90deg)';
+      this._lw = this._lh = null;
       return;
     }
-    h.style.transform = '';
     var visible = r.width > 20 && r.height > 20 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
     h.style.display = visible && this.on ? 'block' : 'none';
-    h.style.left = r.left + 'px'; h.style.top = r.top + 'px'; h.style.width = r.width + 'px'; h.style.height = r.height + 'px';
+    var wpx = r.width + 'px', hpx = r.height + 'px';
+    if (this._lw !== wpx) { h.style.width = wpx; this._lw = wpx; }
+    if (this._lh !== hpx) { h.style.height = hpx; this._lh = hpx; }
+    h.style.left = '0px'; h.style.top = '0px';
+    h.style.transform = 'translate3d(' + r.left + 'px,' + r.top + 'px,0)';
   };
   Skin.prototype.tick = function () {
     var self = this;
@@ -467,7 +482,6 @@
     this.layout();
     this.update('play'); this.update('seek');
     this.setPlayIcon(!v.paused);
-    this.poke();
     this.tick();
     activeList.push(this);
     dbg('activated ' + (v.currentSrc || v.src || '').slice(0, 60));
@@ -485,6 +499,20 @@
     this.dismissed = restoreNative ? Date.now() : 0;
     var i = activeList.indexOf(this); if (i >= 0) activeList.splice(i, 1);
   };
+
+  // ---------- thisvid cookie bar: press 'Got it!' for the person ----------
+  if (IS_TOP && /(^|\.)thisvid\.com$/.test(HOSTNAME)) {
+    var ck = 0, ckT = setInterval(function () {
+      try {
+        var els = document.querySelectorAll('a,button,div,span');
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          if (el.children.length === 0 && /^\s*got it!?\s*$/i.test(el.textContent || '')) { el.click(); clearInterval(ckT); return; }
+        }
+      } catch (_) {}
+      if (++ck > 40) clearInterval(ckT);
+    }, 500);
+  }
 
   // ---------- discovery ----------
   function eligible(v) {
@@ -511,11 +539,65 @@
       if (!eligible(v)) return;
       var tapped = Date.now() - lastGesture < 2500;
       if (!tapped) return;                       // autoplay / muted previews stay untouched
-      skinFor(v).activate();
+      // native-first: the site's own player stays until fullscreen (see takeFs below)
     } catch (err) { dbg('onPlay ' + (err && err.message)); }
   }
   document.addEventListener('play', onPlay, true);
   document.addEventListener('playing', onPlay, true);
+
+  // fullscreen-only: when the site/system asks for fullscreen on a video, swap in our player instead
+  function takeFs(v) {
+    try {
+      if (!v || v.tagName !== 'VIDEO' || !eligible(v)) return;
+      var s = skinFor(v);
+      if (s.fs) return;
+      try { if (v.webkitDisplayingFullscreen && v.webkitExitFullscreen) v.webkitExitFullscreen(); } catch (_) {}
+      try { var fe = document.fullscreenElement || document.webkitFullscreenElement; if (fe) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } } catch (_) {}
+      s.fsOnly = true;
+      s.activate();
+      s.enterFs();
+      if (!v.paused) { try { v.play(); } catch (_) {} }
+    } catch (err) { dbg('takeFs ' + (err && err.message)); }
+  }
+  function videoIn(el) { return !el ? null : el.tagName === 'VIDEO' ? el : (el.querySelector ? el.querySelector('video') : null); }
+  // Site buttons can enter Vice fullscreen before Safari opens its native player.
+  // Require a labelled fullscreen control and exactly one nearby video.
+  var fullscreenControls = 'button,[role="button"],[aria-label],[title],.vjs-fullscreen-control,.jw-icon-fullscreen,.plyr__control[data-plyr="fullscreen"]';
+  function fullscreenButtonVideo(button) {
+    var known = button.matches('.vjs-fullscreen-control,.jw-icon-fullscreen,[data-plyr="fullscreen"]');
+    var label = (button.getAttribute('aria-label') || button.getAttribute('title') || button.textContent || '').trim();
+    if (!known && !/^(enter\s+)?full[ -]?screen$/i.test(label)) return null;
+    for (var container = button.parentElement; container && container !== document.body; container = container.parentElement) {
+      var videos = container.querySelectorAll('video');
+      if (videos.length === 1) return videos[0];
+      if (videos.length > 1) return null;
+    }
+    return null;
+  }
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    var button = target && target.closest && target.closest(fullscreenControls);
+    var video = button && fullscreenButtonVideo(button);
+    if (!eligible(video)) return;
+    try {
+      var skin = skinFor(video);
+      skin.fsOnly = !skin.on;
+      skin.activate();
+      skin.enterFs();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    } catch (error) {
+      dbg('direct fullscreen ' + error.message);
+    }
+  }, true);
+  document.addEventListener('webkitbeginfullscreen', function (e) { takeFs(e.target); }, true);
+  ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (n) {
+    document.addEventListener(n, function () {
+      var fe = document.fullscreenElement || document.webkitFullscreenElement;
+      var v = videoIn(fe);
+      if (v && !(skins.get(v) && skins.get(v).on)) takeFs(v);
+    }, true);
+  });
 
   // keep every video inline from the moment it exists, so the system player never takes over
   function sweep(root) {
