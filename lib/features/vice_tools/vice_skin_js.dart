@@ -29,9 +29,23 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
 
   // ---------- helpers ----------
   var lastGesture = 0;
+  var lastPt = null;
   ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'keydown'].forEach(function (e) {
-    addEventListener(e, function (ev) { if (ev.isTrusted !== false) lastGesture = Date.now(); }, true);
+    addEventListener(e, function (ev) {
+      if (ev.isTrusted !== false) {
+        lastGesture = Date.now();
+        var t = (ev.changedTouches && ev.changedTouches[0]) || (ev.touches && ev.touches[0]) || ev;
+        if (t && typeof t.clientX === 'number') lastPt = { x: t.clientX, y: t.clientY, t: Date.now() };
+      }
+    }, true);
   });
+  function hasPt(v) {
+    try {
+      if (!lastPt || Date.now() - lastPt.t > 5000) return false;
+      var r = v.getBoundingClientRect();
+      return lastPt.x >= r.left && lastPt.x <= r.right && lastPt.y >= r.top && lastPt.y <= r.bottom;
+    } catch (_) { return false; }
+  }
   function safe(fn) { return function () { try { return fn.apply(this, arguments); } catch (e) { dbg('err ' + (e && e.message)); } }; }
   function dbg(m) { try { if (CFG.debug) CFG.debug(String(m)); else if (window.__viceSkinDebug) console.log('[vice-skin]', m); } catch (_) {} }
   function fmt(t) {
@@ -47,6 +61,7 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
   }
 
   // ---------- global style: hide system controls only on skinned videos ----------
+  var PLAYER_WRAPPERS = '.kt-player,.video-js,.jwplayer,.plyr,.mejs__container';
   var STYLE_ID = 'vice-skin-style';
   function ensureStyle() {
     if (document.getElementById(STYLE_ID)) return;
@@ -55,7 +70,13 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
     s.textContent =
       'video[data-vice-skin]::-webkit-media-controls,video[data-vice-skin]::-webkit-media-controls-panel,video[data-vice-skin]::-webkit-media-controls-start-playback-button,' +
       'video[data-vice-skin]::-webkit-media-controls-overlay-play-button{display:none!important;-webkit-appearance:none!important;opacity:0!important}' +
-      'video[data-vice-skin]{-webkit-touch-callout:none}';
+      'video[data-vice-skin]{-webkit-touch-callout:none}' +
+      'html[data-vice-fs],html[data-vice-fs] body{background:#000!important}' +
+      'html[data-vice-fs] body *{visibility:hidden!important}' +
+      'html[data-vice-fs] body video[data-vice-skin]{visibility:visible!important}' +
+      '[data-vice-replaced-controls] .fp-controls,[data-vice-replaced-controls] .vjs-control-bar,' +
+      '[data-vice-replaced-controls] .jw-controls,[data-vice-replaced-controls] .plyr__controls,' +
+      '[data-vice-replaced-controls] .mejs__controls{display:none!important}';
     (document.head || document.documentElement).appendChild(s);
   }
 
@@ -73,7 +94,27 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
 
   // ---------- one controller per skinned video ----------
   var skins = new WeakMap();
+  // ---------- on-device log: lets the server see what really happened on the phone (POST /api/clientlog -> /tmp/scrub-client.log) ----------
+  var vlogN = 0, vlogT0 = Date.now();
+  function vinfo(v) {
+    try {
+      var r = v.getBoundingClientRect();
+      return { cls: String(v.className || '').slice(0, 30), src: (v.currentSrc || v.src || '').replace(/^https?:\/\//, '').slice(0, 50), w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.left), y: Math.round(r.top), p: v.paused ? 1 : 0, d: isFinite(v.duration) ? Math.round(v.duration) : -1, t: Math.round(v.currentTime || 0), ctl: v.hasAttribute('controls') ? 1 : 0, conn: v.isConnected ? 1 : 0, mut: v.muted ? 1 : 0 };
+    } catch (_) { return {}; }
+  }
+  function vlog(ev, data) {
+    try {
+      if (vlogN > 80 || !/^https?:$/.test(location.protocol)) return;
+      vlogN++;
+      var body = { app: 'skin', ev: ev, host: HOSTNAME, top: IS_TOP ? 1 : 0, ms: Date.now() - vlogT0, build: 'skin-1206d', d: data || {} };
+      if (window.__viceSkinDebug) console.log('[vice-skin] LOG ' + JSON.stringify(body));
+      apiCall('POST', '/api/clientlog', body).catch(function () {});
+    } catch (_) {}
+  }
+  window.addEventListener('error', function (e) { vlog('jserror', { m: String(e.message || '').slice(0, 120), f: String(e.filename || '').slice(-40) }); });
+
   var activeList = [];
+  var lastOwn = null;   // where our player was last (rect + time): the next video that starts in that spot is the same watch session (ad -> real video)
 
   function Skin(v) {
     var self = this;
@@ -414,8 +455,38 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
       // Fallback ladder: if a parent element trapped our fixed box (transform/filter) the picture is not full-size.
       var r = v.getBoundingClientRect();
       var okW = Math.abs(r.width - (self.rot ? innerHeight : innerWidth)) < 4 && Math.abs(r.height - (self.rot ? innerWidth : innerHeight)) < 4;
-      if (self.fs && !okW) { dbg('fs trapped, trying system'); self.exitFs(); self.systemFs(); }
+      if (self.fs && !okW) { vlog('fs-trapped', { v: vinfo(v) }); self.exitFs(); self.systemFs(); return; }
+      self.fsGuard(0);
     }), 250);
+  };
+  // Fail-safes so fullscreen can never leave a black screen: look at what is really on top at the centre of the screen.
+  //  1) backdrop on top -> remove it (the page is hidden by the html[data-vice-fs] rule anyway)
+  //  2) something else on top that is not the video or our controls -> hide it, then check again
+  //  3) still not the video after that -> leave our fullscreen and hand the video to the system player
+  Skin.prototype.fsGuard = function (n) {
+    var self = this, v = this.v;
+    if (!this.fs) return;
+    try {
+      var vw = this.rot ? innerHeight : innerWidth, vh = this.rot ? innerWidth : innerHeight;
+      var cx = innerWidth / 2, cy = innerHeight / 2;
+      var hostEl = this.host, hv = hostEl.style.visibility;
+      hostEl.style.visibility = 'hidden';            // look underneath our own controls (no repaint happens inside this synchronous check)
+      var top = document.elementFromPoint(cx, cy);
+      hostEl.style.visibility = hv;
+      var good = !top || top === v;
+      if (!good) {
+        var isBackdrop = top.hasAttribute && top.hasAttribute('data-vice-skin-backdrop');
+        vlog('fs-cover', { n: n, top: (top.tagName || '') + '.' + String(top.className || '').slice(0, 30), backdrop: isBackdrop ? 1 : 0 });
+        if (isBackdrop) { top.style.display = 'none'; }
+        else if (n >= 1) { top.style.setProperty('visibility', 'hidden', 'important'); }
+        hostEl.style.visibility = 'hidden';
+        var again = document.elementFromPoint(cx, cy);
+        hostEl.style.visibility = hv;
+        var ok2 = !again || again === v;
+        if (!ok2 && n >= 2) { vlog('fs-giveup', { top: (again.tagName || '') }); this.exitFs(); this.systemFs(); return; }
+      }
+    } catch (_) {}
+    if (n < 6) setTimeout(safe(function () { self.fsGuard(n + 1); }), n < 2 ? 500 : 1500);
   };
   Skin.prototype.systemFs = function () {
     var v = this.v;
@@ -435,6 +506,7 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
           this.backdrop = b;
         }
         document.documentElement.appendChild(this.backdrop);
+        document.documentElement.setAttribute('data-vice-fs', '1');
         var m = document.querySelector('meta[name="theme-color"]:not([data-vice-theme])');
         this.themeOld = m ? m.getAttribute('content') : null;
         if (!this.themeMeta) { this.themeMeta = document.createElement('meta'); this.themeMeta.name = 'theme-color'; this.themeMeta.setAttribute('data-vice-theme', '1'); }
@@ -444,6 +516,7 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
         this.themeEl = m;
       } else {
         if (this.backdrop) this.backdrop.remove();
+        document.documentElement.removeAttribute('data-vice-fs');
         if (this.themeMeta) this.themeMeta.remove();
         if (this.themeEl) { if (this.themeOld == null) this.themeEl.removeAttribute('content'); else this.themeEl.setAttribute('content', this.themeOld); }
         this.themeEl = null;
@@ -458,7 +531,7 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
     if (this.rot) {
       v.style.cssText = (this.savedStyle || '') + ';' + base + 'left:0!important;top:0!important;width:' + vh + 'px!important;height:' + vw + 'px!important;transform-origin:0 0!important;transform:translateX(' + vw + 'px) rotate(90deg)!important;';
     } else {
-      v.style.cssText = (this.savedStyle || '') + ';' + base + 'left:0!important;top:0!important;width:100vw!important;height:100vh!important;transform:none!important;';
+      v.style.cssText = (this.savedStyle || '') + ';' + base + 'left:0!important;top:0!important;width:' + vw + 'px!important;height:' + vh + 'px!important;transform:none!important;';
     }
     this.layout();
   };
@@ -505,13 +578,31 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
   };
 
   // ---------- on / off ----------
+  // only one player per page at a time. An ad (pre-roll, outstream, hidden twin) must not steal it from the video the person tapped.
+  function activeRival(v) {
+    for (var i = 0; i < activeList.length; i++) if (activeList[i].on && activeList[i].v !== v && !activeList[i].fs) return activeList[i];
+    return null;
+  }
   Skin.prototype.activate = function () {
     if (this.on) return;
     var v = this.v;
+    var rival = activeRival(v);
+    if (rival) {
+      var dn = isFinite(v.duration) ? v.duration : 0, dr = isFinite(rival.v.duration) ? rival.v.duration : 0;
+      var nHit = hasPt(v), rHit = hasPt(rival.v);
+      var swap = !rival.v.isConnected || rival.v.ended || rival.v.paused || (nHit && !rHit) || (nHit === rHit && dn > dr + 3);
+      if (swap) { vlog('swap', { new: vinfo(v), old: vinfo(rival.v), nHit: nHit ? 1 : 0, rHit: rHit ? 1 : 0 }); rival.deactivate(false); }
+      else { vlog('skip-rival', { new: vinfo(v), kept: vinfo(rival.v), nHit: nHit ? 1 : 0, rHit: rHit ? 1 : 0 }); return; }
+    }
     ensureStyle(); prep(v);
     this.savedAttrs = { controls: v.hasAttribute('controls') };
     v.removeAttribute('controls');
     v.setAttribute('data-vice-skin', '1');
+    var wrapper = v.closest(PLAYER_WRAPPERS);
+    if (wrapper && wrapper.querySelectorAll('video').length === 1) {
+      this.replacedControls = wrapper;
+      wrapper.setAttribute('data-vice-replaced-controls', '');
+    }
     document.documentElement.appendChild(this.host);
     this.on = true;
     this.w.classList.remove('bad', 'buf');
@@ -523,17 +614,30 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
     this.tick();
     activeList.push(this);
     dbg('activated ' + (v.currentSrc || v.src || '').slice(0, 60));
+    try { var rr = v.getBoundingClientRect(); lastOwn = { l: rr.left, t: rr.top, r: rr.right, b: rr.bottom, at: Date.now() }; } catch (_) {}
+    vlog('activate', vinfo(v)); this._snaps = 0; this.snapNow(); 
+  };
+  // a few snapshots after activation so the log shows if the player survives the first seconds
+  Skin.prototype.snapNow = function () {
+    var self = this;
+    if (!this.on || ++this._snaps > 6) return;
+    vlog('snap' + this._snaps, { v: vinfo(this.v), hostDisp: this.host.style.display, hostConn: this.host.isConnected ? 1 : 0, fs: this.fs ? 1 : 0, skins: activeList.length, vids: document.querySelectorAll('video').length });
+    setTimeout(function () { self.snapNow(); }, this._snaps < 3 ? 700 : 2500);
   };
   Skin.prototype.deactivate = function (restoreNative) {
     var v = this.v;
+    vlog('deactivate', { restore: restoreNative ? 1 : 0, v: vinfo(v), on: this.on ? 1 : 0, stack: String((new Error()).stack || '').split('\n').slice(1, 4).join('|').slice(0, 220) });
     if (this.fs) this.exitFs();
     this.on = false;
     cancelAnimationFrame(this.raf);
     this.host.style.display = 'none';
     try { this.host.remove(); } catch (_) {}
     v.removeAttribute('data-vice-skin');
-    if (restoreNative && this.savedAttrs.controls !== false) v.setAttribute('controls', '');
-    else if (restoreNative) v.setAttribute('controls', '');
+    if (this.replacedControls) {
+      this.replacedControls.removeAttribute('data-vice-replaced-controls');
+      this.replacedControls = null;
+    }
+    if (restoreNative && this.savedAttrs && this.savedAttrs.controls) v.setAttribute('controls', '');
     this.dismissed = restoreNative ? Date.now() : 0;
     var i = activeList.indexOf(this); if (i >= 0) activeList.splice(i, 1);
   };
@@ -574,10 +678,15 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
       var s = skins.get(v);
       if (s && s.on) return;
       if (s && s.dismissed && Date.now() - s.dismissed < 4000) return;
-      if (!eligible(v)) return;
+      if (!eligible(v)) { vlog('skip-ineligible', vinfo(v)); return; }
       var tapped = Date.now() - lastGesture < 2500;
-      if (!tapped) return;                       // autoplay / muted previews stay untouched
-      // native-first: the site's own player stays until fullscreen (see takeFs below)
+      if (!tapped && lastOwn && Date.now() - lastOwn.at < 60000 && !(s && s.dismissed)) {
+        var rq = v.getBoundingClientRect();
+        var ow = Math.min(rq.right, lastOwn.r) - Math.max(rq.left, lastOwn.l), oh = Math.min(rq.bottom, lastOwn.b) - Math.max(rq.top, lastOwn.t);
+        if (ow > 0 && oh > 0 && (ow * oh) / Math.max(1, Math.min(rq.width * rq.height, (lastOwn.r - lastOwn.l) * (lastOwn.b - lastOwn.t))) > 0.6) { tapped = true; vlog('continue-session', vinfo(v)); }
+      }
+      if (!tapped) { vlog('skip-notap', vinfo(v)); return; }                       // autoplay / muted previews stay untouched
+      skinFor(v).activate();
     } catch (err) { dbg('onPlay ' + (err && err.message)); }
   }
   document.addEventListener('play', onPlay, true);
@@ -598,6 +707,36 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
     } catch (err) { dbg('takeFs ' + (err && err.message)); }
   }
   function videoIn(el) { return !el ? null : el.tagName === 'VIDEO' ? el : (el.querySelector ? el.querySelector('video') : null); }
+  // Site buttons can enter Vice fullscreen before Safari opens its native player.
+  // Require a labelled fullscreen control and exactly one nearby video.
+  var fullscreenControls = 'button,[role="button"],[aria-label],[title],.vjs-fullscreen-control,.jw-icon-fullscreen,.plyr__control[data-plyr="fullscreen"],.kt-player .fp-fullscreen';
+  function fullscreenButtonVideo(button) {
+    var known = button.matches('.vjs-fullscreen-control,.jw-icon-fullscreen,[data-plyr="fullscreen"],.kt-player .fp-fullscreen');
+    var label = (button.getAttribute('aria-label') || button.getAttribute('title') || button.textContent || '').trim();
+    if (!known && !/^(enter\s+)?full[ -]?screen$/i.test(label)) return null;
+    for (var container = button.parentElement; container && container !== document.body; container = container.parentElement) {
+      var videos = container.querySelectorAll('video');
+      if (videos.length === 1) return videos[0];
+      if (videos.length > 1) return null;
+    }
+    return null;
+  }
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    var button = target && target.closest && target.closest(fullscreenControls);
+    var video = button && fullscreenButtonVideo(button);
+    if (!eligible(video)) return;
+    try {
+      var skin = skinFor(video);
+      skin.fsOnly = !skin.on;
+      skin.activate();
+      skin.enterFs();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    } catch (error) {
+      dbg('direct fullscreen ' + error.message);
+    }
+  }, true);
   document.addEventListener('webkitbeginfullscreen', function (e) { takeFs(e.target); }, true);
   ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (n) {
     document.addEventListener(n, function () {
@@ -644,6 +783,25 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
   }
   addEventListener('resize', function () { activeList.forEach(function (s) { try { if (s.fs) s.applyFsGeometry(); } catch (_) {} }); });
   addEventListener('pagehide', function () { activeList.slice().forEach(function (s) { try { s.deactivate(false); } catch (_) {} }); });
+
+  // ad pre-roll -> real video hand-over (and other element swaps): move the player to the video that is really playing
+  setInterval(function () {
+    try {
+      if (!activeList.length) return;
+      activeList.slice().forEach(function (s) {
+        var v = s.v, dead = !v.isConnected || v.ended || (v.paused && v.currentTime === 0 && v.readyState === 0);
+        if (!dead || s.fs) return;
+        var r = v.isConnected ? v.getBoundingClientRect() : null, vids = document.querySelectorAll('video'), pick = null;
+        for (var i = 0; i < vids.length; i++) {
+          var c = vids[i];
+          if (c === v || (skins.get(c) && skins.get(c).on) || !eligible(c) || c.paused) continue;
+          pick = c; break;
+        }
+        vlog('retarget', { from: vinfo(v), to: pick ? vinfo(pick) : null });
+        if (pick) { s.deactivate(false); skinFor(pick).activate(); }
+      });
+    } catch (_) {}
+  }, 800);
 
   // test / debug hook
   window.__viceSkinApi = { skinFor: skinFor, active: function () { return activeList.length; }, activate: function (v) { skinFor(v).activate(); } };
