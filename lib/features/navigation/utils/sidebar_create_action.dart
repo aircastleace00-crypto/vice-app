@@ -1,3 +1,4 @@
+import '../../vice_tools/vice_yt_shell.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -79,7 +80,7 @@ const channelSidebarCreateAction = SidebarCreateAction(
 Future<void> _startNewChat(BuildContext context, WidgetRef ref) async {
   ConduitHaptics.selectionClick();
   chat.startNewChat(ref);
-  NavigationService.router.go(Routes.chat);
+  ViceYt.showChat();
   _closeSidebarIfNeeded(context);
 }
 
@@ -87,7 +88,7 @@ Future<void> _startNewHermesChat(BuildContext context, WidgetRef ref) async {
   ConduitHaptics.selectionClick();
   await chat.startNewHermesChat(ref);
   if (!context.mounted) return;
-  NavigationService.router.go(Routes.chat);
+  ViceYt.showChat();
   _closeSidebarIfNeeded(context);
 }
 

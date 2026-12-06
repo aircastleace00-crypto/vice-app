@@ -73,7 +73,7 @@ jobs:
           test -d "$pods/Release/onnxruntime-c/1.22.0-7f778/onnxruntime.xcframework"
           test -f "$pods/Specs/Release/onnxruntime-c/1.22.0-7f778.podspec.json"
           printf '%s\n' "$version" > "$pods/VERSION"
-      - name: Publish a staging patch
+      - name: Publish a patch
         env:
           REQUESTED_RELEASE: "${{ inputs.release }}"
           TRIGGER: "${{ github.event_name }}"
@@ -88,11 +88,4 @@ jobs:
             echo 'The staging release must match the checked-out app version.' >&2
             exit 1
           fi
-          native_args=()
-          if [[ "$release" == '4.2.2+162' ]]; then
-            # Only the staging workflow and request may differ from the synced release.
-            git diff --exit-code 5bef2583a534d5cbcdbf61c98078eee88234c1d2 HEAD -- . \
-              ':(exclude).github/workflows/patch.yml' ':(exclude).github/vice-staging-request'
-            native_args+=(--allow-native-diffs)
-          fi
-          shorebird --verbose patch ios --release-version="$release" --no-codesign --allow-asset-diffs "${native_args[@]}" --track=staging --no-confirm
+          shorebird --verbose patch ios --release-version="$release" --no-codesign --allow-asset-diffs  --no-confirm

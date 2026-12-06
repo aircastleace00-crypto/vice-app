@@ -126,13 +126,14 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
       '.bot{position:absolute;left:0;right:0;bottom:0;padding:0 10px max(8px,env(safe-area-inset-bottom));height:120px;pointer-events:none}' +
       '.tm{position:absolute;left:14px;bottom:max(84px,calc(env(safe-area-inset-bottom) + 76px));font-variant-numeric:tabular-nums;font-weight:600;text-shadow:0 1px 3px #000}' +
       '.tm .d{opacity:.7}' +
-      '.tl{position:absolute;left:12px;right:12px;bottom:max(46px,calc(env(safe-area-inset-bottom) + 38px));height:36px;touch-action:none}' +
-      '.tl .tr{position:absolute;left:0;right:0;top:15px;height:4px;border-radius:2px;background:#ffffff40;overflow:hidden}' +
+      '.tl{position:absolute;left:12px;right:12px;bottom:max(42px,calc(env(safe-area-inset-bottom) + 34px));height:44px;touch-action:none;outline:0}' +
+      '.tl:focus-visible{outline:2px solid #fff;border-radius:6px}' +
+      '.tl .tr{position:absolute;left:0;right:0;top:20px;height:4px;border-radius:2px;background:#ffffff40;overflow:hidden}' +
       '.tl .bf{position:absolute;left:0;top:0;bottom:0;background:#ffffff40}' +
       '.tl .pg{position:absolute;left:0;top:0;bottom:0;background:#fff}' +
-      '.tl .kn{position:absolute;top:10px;width:14px;height:14px;margin-left:-7px;border-radius:7px;background:#fff;box-shadow:0 0 6px #000a}' +
+      '.tl .kn{position:absolute;top:15px;width:14px;height:14px;margin-left:-7px;border-radius:7px;background:#fff;box-shadow:0 0 6px #000a}' +
       '.tl.dr .kn{transform:scale(1.35)}' +
-      '.thin{position:absolute;left:0;right:0;top:0;height:20px;touch-action:none;pointer-events:none}' +
+      '.thin{position:absolute;left:0;right:0;top:0;height:20px;pointer-events:none!important}' +
       '.thin .tr{position:absolute;left:0;right:0;top:3px;height:2px;background:#ffffff33}' +
       '.thin .wn{position:absolute;top:2px;height:4px;border:1px solid #ffffffa6;border-radius:2px;background:#ffffff1f}' +
       '.thin .pg{position:absolute;left:0;top:3px;height:2px;background:#fff}' +
@@ -167,8 +168,8 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
       '<div class="mid" id="mid"></div>' +
       '<div class="thin" id="thin"><div class="tr"></div><div class="wn" id="wn"></div><div class="pg" id="tpg"></div><div class="kn" id="tkn"></div></div>' +
       '<div class="tm"><span id="cur">0:00</span> <span class="d">/ <span id="dur">0:00</span></span></div>' +
-      '<div class="tl" id="tl"><div class="tr"><div class="bf" id="bf"></div><div class="pg" id="pg"></div></div><div class="kn" id="kn"></div></div>' +
-      '<div class="row"><button class="b" id="pp" aria-label="Play"></button><button class="b" id="sp" aria-label="Speed">1x</button><button class="b" id="rt" aria-label="Rotate">' + svg('M7 4v4H3M7 8a9 9 0 1 1-2 6') + '</button><button class="b" id="fsb" aria-label="Full screen">' + svg('M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z') + '</button></div>' +
+      '<div class="tl" id="tl" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><div class="tr"><div class="bf" id="bf"></div><div class="pg" id="pg"></div></div><div class="kn" id="kn"></div></div>' +
+      '<div class="row"><button class="b" id="pp" aria-label="Play"></button><button class="b" id="sp" aria-label="Speed">1x</button><button class="b" id="rt" aria-label="Rotate">' + svg('M7 4v4H3M7 8a9 9 0 1 1-2 6', 1) + '</button><button class="b" id="fsb" aria-label="Full screen">' + svg('M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z') + '</button></div>' +
       '</div></div>';
     this.host = host;
     this.root = root;
@@ -279,44 +280,41 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
   // ---------- timelines ----------
   Skin.prototype.bindTimelines = function () {
     var self = this, $ = this.$;
-    // bottom: smooth, less sensitive (finger moves 0.5 of the window) windowed scrubber
+    // bottom: full-length scrubber. The finger position IS the position (grab anywhere, tap jumps).
+    // Slide the finger up while holding for slower, finer steps (1x, .5x, .25x, .1x).
     var tl = $('tl'), drag = null;
+    function fine(dy) { return dy < 40 ? 1 : dy < 90 ? 0.5 : dy < 150 ? 0.25 : 0.1; }
     tl.addEventListener('touchstart', safe(function (e) {
-      e.stopPropagation();
-      var t = e.touches[0], r = tl.getBoundingClientRect();
-      drag = { x: t.clientX, base: self.v.currentTime, r: r, moved: false };
+      e.stopPropagation(); if (e.cancelable) e.preventDefault();
+      var t = e.touches[0], r = tl.getBoundingClientRect(), d = self.v.duration || 0;
+      var tr = tl.querySelector('.tr').getBoundingClientRect();
+      var p = clamp((t.clientX - tr.left) / (tr.width || 1), 0, 1);
+      drag = { x: t.clientX, y: t.clientY, w: tr.width || 1, base: p * d, moved: false, wasPaused: self.v.paused };
+      if (d) { self.v.currentTime = drag.base; self.say(fmt(drag.base), 'spl'); self.update('seek'); }
       tl.classList.add('dr');
-    }), { passive: true });
+    }), { passive: false });
     tl.addEventListener('touchmove', safe(function (e) {
       if (!drag) return; e.preventDefault(); e.stopPropagation();
-      var t = e.touches[0];
-      var win = self.windowSpan();
-      var to = clamp(drag.base + ((t.clientX - drag.x) / drag.r.width) * win * 0.5, 0, self.v.duration || 0);
+      var t = e.touches[0], d = self.v.duration || 0; if (!d) return;
+      var f = fine(Math.max(0, drag.y - t.clientY));
       drag.moved = true;
-      self.v.currentTime = to;
-      self.say(fmt(to), 'spl');
+      drag.base = clamp(drag.base + ((t.clientX - drag.x) / drag.w) * d * f, 0, d);
+      drag.x = t.clientX;
+      self.v.currentTime = drag.base;
+      self.say(fmt(drag.base) + (f < 1 ? '  (' + f + 'x fine)' : ''), 'spl');
       self.update('seek');
     }), { passive: false });
-    var end = safe(function (e) { e.stopPropagation(); if (drag && !drag.moved) { /* tap: jump inside the window */ var r = drag.r, win = self.windowSpan(), ws = self.windowStart(); self.v.currentTime = clamp(ws + ((drag.x - r.left) / r.width) * win, 0, self.v.duration || 0); } drag = null; tl.classList.remove('dr'); self.hideSay('spl'); self.poke(); });
+    var end = safe(function (e) { e.stopPropagation(); drag = null; tl.classList.remove('dr'); self.hideSay('spl'); self.poke(); });
     tl.addEventListener('touchend', end); tl.addEventListener('touchcancel', end);
-    // thin top line: whole video; drag with the small handle
-    var thin = $('thin'), td = null;
-    var knob = $('tkn');
-    thin.addEventListener('touchstart', safe(function (e) {
-      var t = e.touches[0], r = thin.getBoundingClientRect();
-      var kr = knob.getBoundingClientRect();
-      if (Math.abs(t.clientX - (kr.left + kr.width / 2)) > 30 || t.clientY - r.top > 22) return;   // only grab the handle
-      e.stopPropagation(); td = { r: r };
-    }), { passive: true });
-    thin.addEventListener('touchmove', safe(function (e) {
-      if (!td) return; e.preventDefault(); e.stopPropagation();
-      var t = e.touches[0], p = clamp((t.clientX - td.r.left) / td.r.width, 0, 1);
-      self.v.currentTime = p * (self.v.duration || 0);
-      self.say(fmt(self.v.currentTime), 'spl'); self.update('seek');
-    }), { passive: false });
-    var te = safe(function (e) { if (td) e.stopPropagation(); td = null; self.hideSay('spl'); self.poke(); });
-    thin.addEventListener('touchend', te); thin.addEventListener('touchcancel', te);
-    thin.style.pointerEvents = 'auto';
+    // keyboard / VoiceOver (adjustable slider): arrows 5 s, page keys 30 s, home / end
+    tl.addEventListener('keydown', safe(function (e) {
+      var v = self.v, d = v.duration || 0, k = e.key, step = 0;
+      if (k === 'ArrowRight' || k === 'ArrowUp') step = 5; else if (k === 'ArrowLeft' || k === 'ArrowDown') step = -5;
+      else if (k === 'PageUp') step = 30; else if (k === 'PageDown') step = -30;
+      else if (k === 'Home') { v.currentTime = 0; } else if (k === 'End') { v.currentTime = Math.max(0, d - 1); } else return;
+      if (step) v.currentTime = clamp((v.currentTime || 0) + step, 0, d);
+      e.preventDefault(); e.stopPropagation(); self.update('seek'); self.poke();
+    }));
   };
   Skin.prototype.windowSpan = function () { var d = this.v.duration || 60; return clamp(d, 20, 240); };
   Skin.prototype.windowStart = function () {
@@ -334,10 +332,11 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
     $('dur').textContent = fin ? fmt(d) : 'live';
     if (fin) {
       var ws = this.windowStart(), win = this.windowSpan();
-      var pp = clamp((c - ws) / win, 0, 1) * 100;
+      var pp = clamp(c / d, 0, 1) * 100;
       $('pg').style.width = pp + '%'; $('kn').style.left = pp + '%';
+      var tlE = $('tl'); tlE.setAttribute('aria-valuemax', String(Math.floor(d))); tlE.setAttribute('aria-valuenow', String(Math.floor(c))); tlE.setAttribute('aria-valuetext', fmt(c) + ' of ' + fmt(d));
       var b = 0; try { for (var i = 0; i < v.buffered.length; i++) { if (v.buffered.start(i) <= c + 0.5 && v.buffered.end(i) >= c) b = v.buffered.end(i); } } catch (_) {}
-      $('bf').style.width = clamp((b - ws) / win, 0, 1) * 100 + '%';
+      $('bf').style.width = clamp(b / d, 0, 1) * 100 + '%';
       var g = clamp(c / d, 0, 1) * 100;
       $('tpg').style.width = g + '%'; $('tkn').style.left = g + '%';
       $('wn').style.left = (ws / d * 100) + '%'; $('wn').style.width = Math.max(1, win / d * 100) + '%';
@@ -407,7 +406,9 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
     this.w.classList.add('fs');
     if (!IS_TOP) { try { parent.postMessage({ viceSkinFs: 1, on: true }, '*'); } catch (_) {} }
     document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+    this.showBackdrop(true);
     this.applyFsGeometry();
+    this.poke();
     try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(function () {}); } catch (_) {}
     setTimeout(safe(function () {
       // Fallback ladder: if a parent element trapped our fixed box (transform/filter) the picture is not full-size.
@@ -420,6 +421,34 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
     var v = this.v;
     try { if (v.requestFullscreen) { v.requestFullscreen(); return; } } catch (_) {}
     try { if (v.webkitEnterFullscreen) v.webkitEnterFullscreen(); } catch (_) {}
+  };
+  // Safari cannot hide its own bars from a page. Cover the whole page in black (including under the
+  // translucent bars) and tint the bars black so no page colour shows as a border.
+  Skin.prototype.showBackdrop = function (on) {
+    try {
+      if (on) {
+        if (!this.backdrop) {
+          var b = document.createElement('div');
+          b.setAttribute('data-vice-skin-backdrop', '1');
+          b.style.cssText = 'position:fixed;left:-50px;top:-50px;right:-50px;bottom:-50px;background:#000;z-index:2147483644;touch-action:none';
+          b.addEventListener('touchmove', function (e) { if (e.cancelable) e.preventDefault(); }, { passive: false });
+          this.backdrop = b;
+        }
+        document.documentElement.appendChild(this.backdrop);
+        var m = document.querySelector('meta[name="theme-color"]:not([data-vice-theme])');
+        this.themeOld = m ? m.getAttribute('content') : null;
+        if (!this.themeMeta) { this.themeMeta = document.createElement('meta'); this.themeMeta.name = 'theme-color'; this.themeMeta.setAttribute('data-vice-theme', '1'); }
+        this.themeMeta.content = '#000000';
+        document.head && document.head.appendChild(this.themeMeta);
+        if (m) m.setAttribute('content', '#000000');
+        this.themeEl = m;
+      } else {
+        if (this.backdrop) this.backdrop.remove();
+        if (this.themeMeta) this.themeMeta.remove();
+        if (this.themeEl) { if (this.themeOld == null) this.themeEl.removeAttribute('content'); else this.themeEl.setAttribute('content', this.themeOld); }
+        this.themeEl = null;
+      }
+    } catch (_) {}
   };
   Skin.prototype.applyFsGeometry = function () {
     var v = this.v, w = this.w;
@@ -439,6 +468,7 @@ const String viceSkinJs = r'''/* Vice in-page video skin.
     this.fs = false; this.rot = false;
     this.w.classList.remove('fs', 'land');
     if (this.savedStyle == null) v.removeAttribute('style'); else v.setAttribute('style', this.savedStyle);
+    this.showBackdrop(false);
     document.documentElement.style.overflow = this.savedBody || '';
     if (!IS_TOP) { try { parent.postMessage({ viceSkinFs: 1, on: false }, '*'); } catch (_) {} }
     try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (_) {}

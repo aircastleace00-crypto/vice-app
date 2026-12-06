@@ -1,9 +1,10 @@
 // YouTube-style bottom tab bar for the whole Vice app (2026-12-06).
 // Tabs: Chat, Videos, + (add), Saved, Tools. Sits over every screen except sign-in and the full-size player.
-import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:conduit_core/features/chat/providers/chat_providers.dart' as chat;
 
 import '../../shared/services/navigation_service.dart';
 import 'saved_search_page.dart';
@@ -33,6 +34,15 @@ class ViceYt {
   }
 
   static Route<void> _instant(Widget w) => PageRouteBuilder<void>(pageBuilder: (_, __, ___) => w, transitionDuration: Duration.zero, reverseTransitionDuration: Duration.zero);
+
+  /// Bring the chat to the front no matter what is on top (Menu, Videos, browser...). Used after opening or starting a chat.
+  static void showChat() {
+    final nav = NavigationService.navigator;
+    tab.value = 0;
+    barVisible.value = true;
+    if (nav != null) nav.popUntil((r) => r.isFirst);
+    NavigationService.router.go(Routes.chat);
+  }
 
   /// Switch tab: unwind to the chat root, then open the tab's screen without a fixed-time slide.
   static void go(int t) {
@@ -135,7 +145,7 @@ class ViceBottomBar extends StatelessWidget {
     HapticFeedback.selectionClick();
     viceMenu(ctx, title: 'Create', items: [
       ViceMenuItem(Icons.link_rounded, 'Add a video link or upload', () { ViceYt.go(1); WidgetsBinding.instance.addPostFrameCallback((_) => ViceVideosPage.addHook?.call()); }),
-      ViceMenuItem(Icons.add_comment_outlined, 'New chat', () { ViceYt.go(0); }),
+      ViceMenuItem(Icons.add_comment_outlined, 'New chat', () { try { final c = NavigationService.context; if (c != null) chat.startNewChat(ProviderScope.containerOf(c, listen: false)); } catch (_) {} ViceYt.showChat(); }),
     ]);
   }
 }

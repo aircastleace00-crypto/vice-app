@@ -1,3 +1,4 @@
+import '../../vice_tools/vice_yt_shell.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -1982,7 +1983,7 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
                     originRouteRevision)) {
           return;
         }
-        NavigationService.router.go(Routes.chat);
+        ViceYt.showChat();
         closeSidebarDrawerIfOverlay(context);
         return;
       case ConversationSelectionDisposition.canceled:
