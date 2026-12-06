@@ -53,4 +53,4 @@ jobs:
             echo 'The staging release must match the checked-out app version.' >&2
             exit 1
           fi
-          shorebird patch ios --release-version="$release" --no-codesign --allow-asset-diffs --track=staging --no-confirm
+          shorebird --verbose patch ios --release-version="$release" --no-codesign --allow-asset-diffs --track=staging --no-confirm
