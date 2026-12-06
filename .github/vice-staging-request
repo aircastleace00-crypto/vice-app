@@ -1,2 +1,2 @@
 4.2.2+162
-# generate Dart and Pigeon bindings before building
+# generate all ignored source files needed by the iOS archive

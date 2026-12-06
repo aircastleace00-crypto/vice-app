@@ -30,6 +30,26 @@ jobs:
           dart tool/pigeon_codegen/bin/generate.dart
           test -s lib/platform/conduit_platform_apis.g.dart
           git diff --exit-code -- ios/Runner/ConduitPlatformApis.g.swift
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Generate KaTeX tables and font data
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --prefix third_party/katex/reference
+          python3 -m venv "$RUNNER_TEMP/katex-font-tools"
+          "$RUNNER_TEMP/katex-font-tools/bin/pip" install 'fonttools==4.61.1'
+          cd third_party/katex/packages/katex
+          for generator in gen_font_metrics gen_font_bytes gen_spacing gen_svg_geometry gen_symbols; do
+            dart "tool/$generator.dart"
+          done
+          "$RUNNER_TEMP/katex-font-tools/bin/python" tool/gen_glyph_paths.py
+          test -s lib/src/font/embedded_fonts.g.dart
+          test -s lib/src/font/font_metrics_data.g.dart
+          test -s lib/src/svg/glyph_paths.g.dart
+          test -s lib/src/svg/svg_geometry.g.dart
+          test -s lib/src/symbols/spacing_data.g.dart
+          test -s lib/src/symbols/symbols.g.dart
       - name: seed CocoaPods cache (onnxruntime host retired)
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
