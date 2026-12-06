@@ -31,6 +31,10 @@ jobs:
           fi
           mkdir -p "$pods"
           tar -xzf podcache-onnx.tgz -C "$cache_root"
+          printf '%s  %s\n' '52953f808ec6e0eb4d16a736590332bcf3d1d69ccddc8ceb00f8be825c8026a1' '.github/dependencies/onnxruntime-objc-1.22.0.tgz' | shasum -a 256 -c -
+          tar -xzf '.github/dependencies/onnxruntime-objc-1.22.0.tgz' -C "$cache_root"
+          test -d "$pods/Release/onnxruntime-objc/1.22.0-83d28"
+          test -f "$pods/Specs/Release/onnxruntime-objc/1.22.0-83d28.podspec.json"
           test -d "$pods/Release/onnxruntime-c/1.22.0-7f778/onnxruntime.xcframework"
           test -f "$pods/Specs/Release/onnxruntime-c/1.22.0-7f778.podspec.json"
           printf '%s\n' "$version" > "$pods/VERSION"
@@ -42,7 +46,7 @@ jobs:
           set -euo pipefail
           release="$REQUESTED_RELEASE"
           if [[ "$TRIGGER" == push ]]; then
-            release=$(cat .github/vice-staging-request)
+            release=$(head -n 1 .github/vice-staging-request)
           fi
           source_release=$(sed -n 's/^version: //p' pubspec.yaml)
           if [[ ! "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ || "$release" != "$source_release" ]]; then
