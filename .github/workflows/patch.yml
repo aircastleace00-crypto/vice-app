@@ -2,6 +2,9 @@
 # Run: Actions > patch > Run workflow, release = e.g. 4.2.2+157
 name: patch
 on:
+  push:
+    branches: [nomac-snapshot]
+    paths: [.github/vice-staging-request]
   workflow_dispatch:
     inputs:
       release: { description: "release version to patch", required: true }
@@ -31,4 +34,19 @@ jobs:
           test -d "$pods/Release/onnxruntime-c/1.22.0-7f778/onnxruntime.xcframework"
           test -f "$pods/Specs/Release/onnxruntime-c/1.22.0-7f778.podspec.json"
           printf '%s\n' "$version" > "$pods/VERSION"
-      - run: shorebird patch ios --release-version=${{ inputs.release }} --no-codesign --allow-asset-diffs --track=staging --no-confirm
+      - name: Publish a staging patch
+        env:
+          REQUESTED_RELEASE: "${{ inputs.release }}"
+          TRIGGER: "${{ github.event_name }}"
+        run: |
+          set -euo pipefail
+          release="$REQUESTED_RELEASE"
+          if [[ "$TRIGGER" == push ]]; then
+            release=$(cat .github/vice-staging-request)
+          fi
+          source_release=$(sed -n 's/^version: //p' pubspec.yaml)
+          if [[ ! "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ || "$release" != "$source_release" ]]; then
+            echo 'The staging release must match the checked-out app version.' >&2
+            exit 1
+          fi
+          shorebird patch ios --release-version="$release" --no-codesign --allow-asset-diffs --track=staging --no-confirm
