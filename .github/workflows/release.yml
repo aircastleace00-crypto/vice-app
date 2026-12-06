@@ -68,9 +68,7 @@ jobs:
           test -f "$pods/Specs/Release/onnxruntime-c/1.22.0-7f778.podspec.json"
           printf '%s\n' "$version" > "$pods/VERSION"
       - name: Shorebird release (no codesign)
-        run: |
-          set -euo pipefail
-          for i in 1 2 3; do shorebird release ios --flutter-version=3.50.1 --no-confirm -- --no-codesign && exit 0; echo retry $i; sleep 20; done; exit 1
+        run: shorebird release ios --flutter-version=3.50.1 --no-confirm --no-codesign
       - run: |
           cd build/ios/archive
           zip -qry "$GITHUB_WORKSPACE/Runner.xcarchive.zip" Runner.xcarchive
